@@ -1,0 +1,8 @@
+data/
+out/
+inbox/
+__pycache__/
+.env
+*.pdf
+*.docx
+*.key
