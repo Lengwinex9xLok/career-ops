@@ -3,11 +3,16 @@
 A local, read-only job search tool. The starter contains no resumes, applicant
 information, application history, private exports, or keys.
 
-1. Install Python 3.11+ and run python -m pip install -r requirements.txt.
+1. On Windows, extract or clone the repository to a writable folder and
+   double-click `Start-Career-Demo.cmd`. On first launch it finds Python 3.11+
+   (or installs Python 3.13 for your user through WinGet), creates
+   `.career-venv` in this folder, and installs the PDF dependency. Allow internet
+   access for setup. If WinGet is unavailable, install Python 3.11+ and double-click again.
+   Later launches reuse that environment and open the workbench in your browser.
 2. Configure your own Tavily key as the user environment variable
    TAVILY_API_KEY (do not put it in the source tree). You can skip this
    step to preview resume extraction without live search.
-3. Double-click `Start-Career-Demo.cmd` and use the tab it opens. The launcher
+3. Use the workbench tab opened by the launcher. The launcher
    checks the workbench version and workspace. If port 8766 is occupied by a
    different service, it opens an available workbench port starting at 8769.
    On the home page, 编辑求职目标 saves an optional career stage locally and a

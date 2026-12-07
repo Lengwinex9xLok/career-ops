@@ -1,4 +1,7 @@
 import json
+import os
+import shutil
+import subprocess
 import sys
 import threading
 import unittest
@@ -22,6 +25,44 @@ class OldDemo(BaseHTTPRequestHandler):
 
 
 class DemoLauncherTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows double-click launcher")
+    def test_windows_setup_retries_and_reuses_local_environment(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / "Career Ops fixture"
+            root.mkdir()
+            for name in ("Start-Career-Demo.cmd", "start_workbench.ps1"):
+                shutil.copyfile(Path(__file__).with_name(name), root/name)
+            (root/"demo.py").write_text(
+                "import json, sys\nprint(json.dumps([sys.prefix, *sys.argv[1:]]))\n", encoding="utf-8")
+            requirements = root/"requirements.txt"
+            requirements.write_text("career-ops-fictional-missing-package==1\n", encoding="ascii")
+            env = dict(os.environ, PIP_NO_INDEX="1", PIP_CONFIG_FILE=os.devnull, PIP_FIND_LINKS="")
+            def launch():
+                return subprocess.run(["cmd.exe", "/d", "/c", "Start-Career-Demo.cmd"], cwd=root,
+                                      env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, timeout=90)
+            local = root/".career-venv"
+            stamp = local/"requirements.sha256"
+            failed = launch()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(b"Dependency setup failed", failed.stdout)
+            self.assertFalse(stamp.exists())
+
+            # Supply the PDF import locally so this failure/retry test can run offline.
+            requirements.write_text("", encoding="ascii")
+            (local/"Lib/site-packages/fitz.py").write_text("from builtins import open\n", encoding="ascii")
+            retried = launch()
+            self.assertEqual(retried.returncode, 0, retried.stdout)
+            prefix, *args = json.loads(retried.stdout.splitlines()[-1])
+            self.assertTrue(local.samefile(prefix))
+            self.assertEqual(args, ["--port", "8766", "--open"])
+            installed = stamp.stat().st_mtime_ns
+            reopened = launch()
+            self.assertEqual(reopened.returncode, 0, reopened.stdout)
+            self.assertNotIn(b"Installing Career Ops dependencies", reopened.stdout)
+            self.assertEqual(json.loads(reopened.stdout.splitlines()[-1]), [prefix, *args])
+            self.assertEqual(stamp.stat().st_mtime_ns, installed)
+
     def ports(self, primary_handler, fallback_handler=None):
         # Reserve a consecutive pair on loopback without touching anyone's running demo.
         for _ in range(20):

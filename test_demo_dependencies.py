@@ -2,6 +2,7 @@ import json
 import socket
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import unittest
@@ -164,9 +165,11 @@ def check_dependencies():
         sys.setprofile(None)
 
     used = set()
+    installed = {Path(sysconfig.get_path(key)).resolve() for key in ("purelib", "platlib")}
     for filename in executed:
         path = Path(filename)
-        if path.is_absolute() and path.is_relative_to(root) and path != harness:
+        if (path.is_absolute() and path.is_relative_to(root) and path != harness
+                and not any(path.is_relative_to(directory) for directory in installed)):
             used.add(path.relative_to(root).as_posix())
     missing = used.difference(demo.EVIDENCE_DEMO_FILES)
     if missing:
@@ -176,8 +179,8 @@ def check_dependencies():
 class DemoDependencyTests(unittest.TestCase):
     def test_startup_and_evidence_modules_are_fingerprinted(self):
         # A fresh interpreter observes startup imports even after other tests have imported demo.
-        result = subprocess.run([sys.executable, "-E", "-s", "-B", str(Path(__file__).resolve())],
-                                capture_output=True, text=True, timeout=30)
+        result = subprocess.run([sys.executable, "-E", "-s", "-B", "-X", "utf8", str(Path(__file__).resolve())],
+                                capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

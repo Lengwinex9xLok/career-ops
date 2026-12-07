@@ -2,6 +2,7 @@ data/
 out/
 inbox/
 __pycache__/
+.career-venv/
 .env
 *.pdf
 *.docx
