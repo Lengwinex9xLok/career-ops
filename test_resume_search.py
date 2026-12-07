@@ -25,6 +25,69 @@ def docx(lines):
     return base64.b64encode(stream.getvalue()).decode()
 
 class SearchFlow(unittest.TestCase):
+    def test_language_alternative_in_search_and_cached_results(self):
+        quote = "Experience developing with C++ or Java."
+        jd = "We build dispatch software.\nRequired qualifications:\n" + quote
+        posting = dict(id="17", title="Software Engineer", content=jd, location={"name":"United States"},
+                       absolute_url="https://job-boards.greenhouse.io/fiction/jobs/17")
+        for language in ("Python", "Java", "C++"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder, patch.multiple(
+                    career, ROOT=Path(folder), DATA=Path(folder)/"data", OUT=Path(folder)/"out"):
+                resume = dict(confirmed=True, confirmed_text=f"Software engineer\nExperience\n- Built dispatch services in {language}.")
+                career.save(career.DATA/"my_resume.json", resume)
+                rs.run(resume, key="fixture", direction="software", finder=lambda q,k:[("greenhouse","fiction","17")],
+                       loader=lambda ats,tenant:("Fiction", [posting]))
+                page = demo.listing()
+                expected = [] if language == "Python" else ["17"]
+                self.assertEqual([j["id"] for j in page["jobs"]], expected)
+                req, = [i for i in rs.resume_evidence.compare(jd,resume)["items"] if i["jd_text"] == quote]
+                self.assertEqual(req["verdict"], "direct" if expected else "not_found")
+                if expected:
+                    self.assertEqual(req["matched"], [language])
+                    self.assertEqual(req["missing"], [])
+                    self.assertEqual(req["evidence"][0]["line_id"], 3)
+                    continue
+                held, = page["discovery"]["language_review"]
+                self.assertEqual(held["routing_quote"], quote)
+                old = rs.read_state()
+                old.pop("language_review")
+                old["jobs"] = [dict(held)]
+                old["jobs"][0].pop("routing_quote")
+                old["diagnostics"]["qualified"] = 1
+                career.save(career.OUT/"resume_discovery.json", old)
+                refreshed = demo.listing()
+                self.assertEqual(refreshed["jobs"], [])
+                self.assertEqual(refreshed["discovery"]["diagnostics"]["qualified"], 0)
+                self.assertEqual(refreshed["discovery"]["language_review"][0]["routing_quote"], quote)
+
+    def test_language_alternative_evidence_scope(self):
+        ev = rs.resume_evidence
+        quote = "experience developing with C++ or Java"
+        flat = "Welcome. What’s Required of Me? Experience working with storage "+quote+" experience working in Linux."
+        self.assertEqual(ev.development_requirement(flat), quote)
+        for line, supported in (
+            ("Developed Java services.", True), ("Used C++ to implement the scheduler.", True),
+            ("Built a prototype in Java.", True), ("- Built dispatch services\n  using C++.", True),
+            ("Built and maintained REST APIs in Java.", True), ("Designed and built C++ services.", True),
+            ("Built a dispatch API using C++.", True), ("Developed web tools in JavaScript.", False),
+            ("Skills: Java, C++\nExperience\nBuilt dispatch APIs in Python.", False),
+            ("Built Python APIs.\nStudied Java.", False), ("Never developed Java services.", False),
+            ("Built Python APIs and worked with Java engineers.", False),
+            ("Built a Python client to call services written in Java.", False),
+            ("Another team developed the service in Java.", False),
+        ):
+            with self.subTest(line=line):
+                row = dict(confirmed=True, confirmed_text=line)
+                result, = [i for i in ev.compare(flat,row)["items"] if i["jd_text"] == quote]
+                self.assertEqual(flat[result["jd_start"]:result["jd_end"]], quote)
+                self.assertEqual(result["verdict"], "direct" if supported else "not_found")
+        for jd in ("Preferred qualifications:\n"+quote, "Our tech stack:\nC++ or Java",
+                   "Requirements:\nNo "+quote+" required.", "Requirements:\n"+quote+" or Python.",
+                   flat.replace("storage "+quote, "storage. No prior "+quote),
+                   "Requirements:\n"+quote+"\nor equivalent practical experience."):
+            with self.subTest(jd=jd):
+                self.assertFalse(ev.development_requirement(jd))
+
     def test_graduation_cutoff_boundaries_and_evidence(self):
         strict = "Applicants must have graduated before December 2014."
         inclusive = "Basic Qualifications:\nBachelor's degree (with a graduation date no later than December 2014)"

@@ -184,8 +184,7 @@ def listing():
                     item["ats"] = job["ats"]
         else:
             fresh.append(job)
-    jobs, groups=resume_search.group_listings(fresh+jobs,career.search_preferences(),resume_search.graduation_evidence(resume),
-                                             check_masters=resume_search.lacks_cs_masters_evidence(resume))
+    jobs, groups=resume_search.group_listings(fresh+jobs,career.search_preferences(),resume=resume)
     discovery=dict(discovery, **groups)
     scan=career.read_json(career.OUT/"last_scan.json",{})
     has_data=bool(jobs or any(groups.values()) or (career.OUT/"queue.json").is_file() or discovery.get("status","not_run")!="not_run")

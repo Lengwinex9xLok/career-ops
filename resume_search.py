@@ -266,7 +266,7 @@ LOCATION_RULE = re.compile(
     r"(?:(?:,\s*(?:or\s+)?|\s+(?:or|and)\s+)(?:the )?" + COUNTRY + r")*"
     r"(?:\s+only)?(?=\s*(?:[.!?;]|$)|\s+and work (?:remotely|from)\b)", re.I)
 
-LISTING_GROUPS = ("location_review", "experience_review", "education_review", "talent_pool")
+LISTING_GROUPS = ("location_review", "experience_review", "education_review", "language_review", "talent_pool")
 
 MONTHS = "January February March April May June July August September October November December".lower().split()
 MONTH_NUMBER = {name: number for number, month in enumerate(MONTHS, 1) for name in (month, month[:3])}
@@ -374,7 +374,12 @@ def cs_masters_quote(job):
         return quote
     return ""
 
-def group_listings(jobs, preferences, graduation=None, rejected=None, *, check_masters=False):
+def group_listings(jobs, preferences, graduation=None, rejected=None, *, check_masters=False, resume=None):
+    if resume is not None:
+        graduation = graduation_evidence(resume)
+        check_masters = lacks_cs_masters_evidence(resume)
+    confirmed = (resume.get("confirmed_text") or "") if resume and resume.get("confirmed") is True else ""
+    check_language = confirmed.strip() and not resume_evidence.development_example(resume_evidence.evidence(confirmed))
     main = []
     groups = {key: [] for key in LISTING_GROUPS}
     for job in jobs:
@@ -401,6 +406,8 @@ def group_listings(jobs, preferences, graduation=None, rejected=None, *, check_m
             groups["experience_review"].append(dict(job, routing_quotes=quotes))
         elif check_masters and (degree_quote := cs_masters_quote(job)):
             groups["education_review"].append(dict(job, routing_quote=degree_quote))
+        elif check_language and (language_quote := resume_evidence.development_requirement(jd)):
+            groups["language_review"].append(dict(job, routing_quote=language_quote))
         else:
             main.append(job)
     return main, groups
@@ -605,8 +612,7 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read,
         link=urlsplit(j["url"])._replace(query="",fragment="").geturl()
         if k in keys or link in links: continue
         keys.add(k);links.add(link);output.append(j)
-    output, groups = group_listings(output, rules["preferences"], graduation_evidence(row), rejected,
-                                    check_masters=lacks_cs_masters_evidence(row))
+    output, groups = group_listings(output, rules["preferences"], rejected=rejected, resume=row)
     status.update({key: rows[:20] for key, rows in groups.items()})
     output=output[:20]
     status["diagnostics"]["candidates_by_source"] = dict(Counter(j["ats"] for j in output))
@@ -635,14 +641,12 @@ def dashboard(row=None):
         return [],{"status":"not_run"}
     result=dict(result)
     jobs=result.pop("jobs",[])
-    graduation = graduation_evidence(row)
-    if graduation or any(key not in result for key in LISTING_GROUPS):
+    if row.get("confirmed") is True or any(key not in result for key in LISTING_GROUPS):
         # Reclassify older snapshots without repeating their network searches.
         previous_main = len(jobs)
         jobs = jobs + [job for key in LISTING_GROUPS for job in result.get(key, [])]
         rejected = Counter(result.get("diagnostics", {}).get("rejected", {}))
-        jobs, groups = group_listings(jobs, career.search_preferences(), graduation, rejected,
-                                      check_masters=lacks_cs_masters_evidence(row))
+        jobs, groups = group_listings(jobs, career.search_preferences(), rejected=rejected, resume=row)
         result.update(groups)
         result["reclassified"] = previous_main != len(jobs)
         if "diagnostics" in result:

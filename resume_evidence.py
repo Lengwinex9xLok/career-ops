@@ -44,7 +44,7 @@ REQUIREMENTS = re.compile(
     r"(?:(?:required|preferred|recommended|minimum|basic|key|core)\s+)?(?:qualifications|requirements|responsibilities)"
     r"|essential duties and responsibilities|(?:required|technical) skills|(?:your )?skills (?:and|&) experience"
     r"|what (?:you (?:bring|have|will do)|you['’]ll (?:do|be doing)|will you do|we['’]re looking for)"
-    r"|your work will include|who you are|nice to have", re.I)
+    r"|your work will include|who you are|nice to have|what['’]s required of me", re.I)
 RESPONSIBILITY = re.compile(r"responsibilities|what (?:you will do|you['’]ll (?:do|be doing)|will you do)|your work will include", re.I)
 SECTION_TITLE = re.compile(r"(?:role overview|overview|about the role|the role)", re.I)
 PREFERRED = re.compile(r"\b(?:preferred|recommended|desirable|nice to have|a plus|bonus)\b", re.I)
@@ -57,6 +57,38 @@ FAILED_DEPLOYMENT = re.compile(
 WEAK = re.compile(r"\b(?:familiar(?:ity)?|exposure|learn(?:ed|ing)?|course(?:work)?|tutorial|training|assisted|helped|observed|planned|proposed|prototype|expected|intended)\b", re.I)
 USAGE = re.compile(r"\b(?:built|used|using|wrote|developed|implemented|analy[sz]ed|analy[sz]ing|performed|validated|evaluated|deployed|maintained|tested|created|forecasted|model(?:ed|led)|applied|ran|queried|reconciled|automated|led|designed)\b", re.I)
 PRACTICE = re.compile(r"\b(?:hands[- ]on|experience|proficien\w*|advanced|expert|strong|practical|applied|working|knowledge of)\b", re.I)
+LANGUAGE = r"(?<![\w+#])(?:C\+\+|Java)(?![\w+#])"
+EITHER_LANGUAGE = r"(?:C\+\+\s+or\s+Java|Java\s+or\s+C\+\+)(?![\w+#])"
+LANGUAGE_REQUIREMENT = re.compile(
+    rf"(?:(?:you|candidates|applicants) must have )?(?:(?:experience developing(?: software)?|development experience) "
+    rf"(?:with|in|using) (?:either )?{EITHER_LANGUAGE}|(?:either )?{EITHER_LANGUAGE} development experience)"
+    rf"(?: is required| required)?[.!]?", re.I)
+INLINE_LANGUAGE = re.compile(rf"\bexperience developing (?:with|in) {EITHER_LANGUAGE}(?=\s+experience working\b)", re.I)
+DEVELOP_VERB = r"(?:built|wrote|implemented|developed|coded|programmed|created)"
+DEVELOP_ACTION = rf"(?:{DEVELOP_VERB}(?: and (?:{DEVELOP_VERB}|maintained|deployed|tested))?|designed and {DEVELOP_VERB})"
+OBJECT_WORD = r"(?!(?:in|with|using|for|to|that|which|from|and|via|by|without|written|talking|interfacing)\b)[\w/-]+"
+LANGUAGE_USE = re.compile(
+    rf"\b{DEVELOP_ACTION}\s+(?:(?:an?|the|production)\s+)*(?P<direct>{LANGUAGE})"
+    rf"|\b{DEVELOP_ACTION}(?:\s+{OBJECT_WORD}){{0,9}}\s+(?:in|using|with)\s+(?P<using>{LANGUAGE})"
+    rf"|\bused\s+(?P<tool>{LANGUAGE})\s+to\s+(?:build|write|implement|develop|code|create)\b", re.I)
+
+def development_example(items):
+    for item in items:
+        if item["kind"] == "skill":
+            continue
+        for clause in re.split(r"[;,!.?]|\b(?:but|while|whereas)\b", item["text"], flags=re.I):
+            if NEG.search(clause) or re.search(r"\b(?:would|could|plan(?:ned)?|proposed|observed|shadowed|will)\b", clause, re.I):
+                continue
+            use = LANGUAGE_USE.search(clause)
+            if not use:
+                continue
+            subject = BULLET.sub("", clause[:use.start()]).strip()
+            if subject and not re.search(r"\bI(?: also| personally)?$", subject, re.I):
+                continue
+            if not re.match(r"\s+(?:developers?|engineers?|teams?|instructors?|mentors?|courses?|skills|expertise)\b",
+                            clause[use.end():], re.I):
+                return item, use[use.lastgroup]
+    return None
 STOP = set(("a an and as at be by for from in is of on the to using with must have "
             "required minimum preferred desirable nice plus bonus familiar familiarity "
             "experience demonstrated practical hands working proficiency proficient "
@@ -187,6 +219,16 @@ def _requirement_rows(jd, company=""):
                 continue
             local = "preferred" if PREFERRED.search(part) else (
                 "required" if re.search(r"\b(?:must|required|minimum)\b",part,re.I) else priority)
+            # Older flattened Workday descriptions can put adjacent qualification bullets on one line.
+            if not structured and local != "preferred" and re.search(r"what['’]s required of me\?\s*$", jd[:index], re.I):
+                match = INLINE_LANGUAGE.search(part)
+                if match and not re.search(r"\b(?:preferred|optional|no|not|or)\s+(?:(?:prior|any|previous)\s+)*$", part[:match.start()], re.I):
+                    for a,b,priority_here in ((0,match.start(),local),(match.start(),match.end(),"required"),(match.end(),len(part),local)):
+                        chunk = part[a:b].strip()
+                        if chunk:
+                            pos = index + part.index(chunk, a, b)
+                            items.append((chunk,priority_here,pos,pos+len(chunk),section))
+                    continue
             items.append((part, local, index, start, section))
     return ("structured" if structured else "flattened"), items, context
 
@@ -194,6 +236,19 @@ def _requirement_rows(jd, company=""):
 def requirements(jd):
     fmt, rows, _ = _requirement_rows(jd)
     return fmt, [row[:4] for row in rows], False
+
+def is_development_requirement(jd, quote, priority, start, end):
+    return (LANGUAGE_REQUIREMENT.fullmatch(quote) and (priority == "required" or jd.strip() == quote)
+            and not re.search(r"\bor\s*$", jd[:start], re.I)
+            and not re.match(r"\s*(?:[-*•]\s*)?(?:or\b|preferred\b|equivalent experience\b)", jd[end:], re.I))
+
+def development_requirement(jd):
+    if not re.search(EITHER_LANGUAGE, jd, re.I):
+        return ""
+    for quote, priority, start, end in requirements(jd)[1]:
+        if is_development_requirement(jd, quote, priority, start, end):
+            return quote
+    return ""
 
 EXPERIENCE_TYPES = {
     "实习": r"internships?|internship experience",
@@ -318,7 +373,7 @@ def _confirmation_guide(row):
     return (f"原句提到了「{terms}」，实际使用情况仍待核对。", "找一条项目或工作记录，说明本人承担的任务、用到的方法或工具。")
 
 
-def _item(req, priority, rows, jd_format):
+def _item(req, priority, rows, jd_format, *, development_required=False, example=None):
     needed = facets(req)
     # Validation itself entails the more general evaluation only on the evidence side.
     if "model validation" in needed and not re.search(r"\b(?:model evaluation|evaluate models)\b",req,re.I):
@@ -334,6 +389,13 @@ def _item(req, priority, rows, jd_format):
             gap, evidence_to_check = _confirmation_guide(row)
             row["confirmation"] = {"gap": gap, "evidence_to_check": evidence_to_check}
         return row
+    if development_required:
+        if example:
+            item, language = example
+            needed = {language}
+            return result("direct","development_alternative",f"这条经历说明使用 {language} 进行开发，满足其中一项。",needed,item)
+        needed = set()
+        return result("not_found","development_alternative","已确认正文中未找到用 C++ 或 Java 实际开发的经历。")
     if HARD.search(req) or NEG.search(req) or AMBIG.search(req) or (jd_format=="flattened"
             and len(needed)>1 and not tooling and re.search(r"\band\b",req,re.I)):
         return result("confirm","manual_requirement","要求涉及门槛、否定或备选条件，请按原文核对。")
@@ -380,7 +442,9 @@ def compare(jd, resume, company=""):
         return dict(out,status="needs_resume")
     if not reqs:
         return dict(out,status="no_requirements")
-    rows=[(item, facets(item["text"])) for item in evidence(confirmed) if not NEG.search(item["text"])]
+    entries = evidence(confirmed)
+    rows=[(item, facets(item["text"])) for item in entries if not NEG.search(item["text"])]
+    example = development_example(entries) if re.search(EITHER_LANGUAGE, jd, re.I) else None
     policies = _experience_policies(reqs, fmt)
     # Fold only a complete, cited row into its year requirement. Identical text
     # elsewhere and rows containing additional qualifications remain visible.
@@ -389,7 +453,8 @@ def compare(jd, resume, company=""):
     for req, priority, start, end, _ in reqs:
         if start not in policies and (start, end) in cited_spans:
             continue
-        item = _item(req, priority, rows, fmt)
+        item = _item(req, priority, rows, fmt, development_required=is_development_requirement(jd,req,priority,start,end),
+                     example=example)
         if item["rule"] == "manual_requirement" and start in policies:
             item["confirmation"]["experience_policy"] = policies[start]
         item.update(jd_start=start, jd_end=end)

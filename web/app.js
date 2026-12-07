@@ -213,7 +213,7 @@ function render(){
  const q=$("search").value.trim().toLowerCase(), lane=$("lane").value;
  const waiting=state.roleId && data.discovery?.direction!==state.roleId;
  const rows=waiting?[]:state.roleId?data.jobs.filter(j=>j.source==="resume-discovery"||j.also_discovered):data.jobs;
- for(const [key,id,label] of [["location_review","location-review","地点待核对"],["experience_review","experience-review","年限待核对"],["education_review","education-review","学历待核对"],["talent_pool","talent-pool","人才池"]]){
+ for(const [key,id,label] of [["location_review","location-review","地点待核对"],["experience_review","experience-review","年限待核对"],["education_review","education-review","学历待核对"],["language_review","language-review","开发语言待核对"],["talent_pool","talent-pool","人才池"]]){
   const group=$(id);
   const jobs=(waiting?[]:data.discovery?.[key]||[]).filter(j=>!state.roleId||j.source==="resume-discovery"||j.also_discovered);
   group.hidden=!jobs.length;
@@ -229,13 +229,15 @@ function render(){
     for(const quote of j.routing_quotes)li.append(node("blockquote",quote));
    }else if(key==="education_review"){
     li.append(node("p","岗位列出计算机科学硕士。请核对简历中的学位和专业，或确认招聘方接受的替代条件。"),node("blockquote",j.routing_quote));
+   }else if(key==="language_review"){
+    li.append(node("p","岗位要求用 C++ 或 Java 进行开发。请核对一条实际使用其中任一语言的项目或工作经历。"),node("blockquote",j.routing_quote));
    }else{
     li.append(node("p",(key==="location_review"?"地点字段："+j.location+"。":"")+"招聘原文："+j.routing_quote));
    }
    return li;
   }));
  }
- const reviewCount=["location_review","experience_review","education_review"].reduce((n,k)=>n+(data.discovery?.[k]||[]).length,0);
+ const reviewCount=["location_review","experience_review","education_review","language_review"].reduce((n,k)=>n+(data.discovery?.[k]||[]).length,0);
  msg("held",(data.scan?.excluded||[]).length+(data.curatedHeld||0)+(waiting?0:reviewCount));
  msg("count",waiting||data.sample?"—":rows.length);
  showDiscovery(waiting?{status:"not_run"}:data.discovery||{});
