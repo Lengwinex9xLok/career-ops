@@ -230,7 +230,8 @@ function render(){
    }else if(key==="education_review"){
     li.append(node("p","岗位列出计算机科学硕士。请核对简历中的学位和专业，或确认招聘方接受的替代条件。"),node("blockquote",j.routing_quote));
    }else if(key==="language_review"){
-    li.append(node("p","岗位要求用 C++ 或 Java 进行开发。请核对一条实际使用其中任一语言的项目或工作经历。"),node("blockquote",j.routing_quote));
+    const options=(j.language_options||["C++","Java"]).join("、");
+    li.append(node("p","请核对一条实际使用 "+options+" 中任一语言的经历，并对照下方原文确认经历类型。"),node("blockquote",j.routing_quote));
    }else{
     li.append(node("p",(key==="location_review"?"地点字段："+j.location+"。":"")+"招聘原文："+j.routing_quote));
    }

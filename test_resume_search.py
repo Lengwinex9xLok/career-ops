@@ -25,6 +25,77 @@ def docx(lines):
     return base64.b64encode(stream.getvalue()).decode()
 
 class SearchFlow(unittest.TestCase):
+    def test_proficiency_list_evidence_boundaries(self):
+        ev = rs.resume_evidence
+        quote = "Proficiency in C, Rust, or Go demonstrated through classes, internships, or personal projects."
+        jd = "Qualifications:\n" + quote
+        for text, verdict in (
+                ("Coursework\n- Implemented a parser in C.", "direct"),
+                ("During my internship, I wrote a storage tool in Rust.", "direct"),
+                ("Experience\nSoftware Engineering Intern\n- Built a cache in Go.", "direct"),
+                ("Personal project: Wrote a database in Golang.", "direct"),
+                ("Coursework\n- Developed Rust-based storage tools.", "direct"),
+                ("Personal projects\n- Built a cache in C++.\n- Built a database in Go.", "direct"),
+                ("Personal projects\n- Built a cache in C++.", "not_found"),
+                ("Personal projects\n- Built a cache in C#.", "not_found"),
+                ("Personal projects\n- Built a Go-to-market dashboard.", "not_found"),
+                ("Skills: C, Rust, Go.\nCoursework\n- Built a cache in Python.", "not_found"),
+                ("Coursework\n- Studied Rust syntax.", "not_found"),
+                ("Experience\n- Built a cache in Go.", "confirm"),
+                ("Experience\n- Wrote a class in C.", "confirm")):
+            with self.subTest(text=text):
+                profile = dict(confirmed=True, confirmed_text=text)
+                item, = ev.compare(jd, profile)["items"]
+                self.assertEqual(item["verdict"], verdict)
+                main, _ = rs.group_listings([dict(title="Software Engineer",description=jd)], career.prefs.DEFAULT, resume=profile)
+                self.assertEqual(bool(main), verdict == "direct")
+                self.assertEqual(jd[item["jd_start"]:item["jd_end"]],quote)
+        for header in ("Preferred qualifications", "Responsibilities", "Our tech stack"):
+            with self.subTest(header=header):
+                self.assertFalse(ev.development_requirement(header+":\n"+quote))
+        # Knowing an option for one requirement cannot clear another requirement in the same JD.
+        pair = "Experience developing with C++ or Java."
+        job = dict(title="Software Engineer", description=jd+"\nRequired qualifications:\n"+pair)
+        _, groups = rs.group_listings([job], career.prefs.DEFAULT,
+                                      resume=dict(confirmed=True, confirmed_text="Coursework\n- Built a cache in Go."))
+        self.assertEqual(groups["language_review"][0]["routing_quote"], pair)
+
+    def test_proficiency_options_in_search_and_cached_results(self):
+        quote = "Proficiency in C, C++, Rust, Java, or Go demonstrated through classes, internships, or personal projects"
+        jd = ("Our tech stack:\nC and Rust.\nResponsibilities:\nDevelop storage tools using C, Rust, and Python.\n"
+              "What we're looking for:\n- " + quote)
+        posting = dict(id="31", title="Software Engineer", content=jd, location={"name":"United States"},
+                       absolute_url="https://job-boards.greenhouse.io/fiction/jobs/31")
+        for language in ("Python", "C", "C++", "Rust", "Java", "Go"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder, patch.multiple(
+                    career, ROOT=Path(folder), DATA=Path(folder)/"data", OUT=Path(folder)/"out"):
+                resume = dict(confirmed=True, confirmed_text=f"Software engineer\nPersonal projects\n- Built a storage index in {language}.")
+                career.save(career.DATA/"my_resume.json", resume)
+                rs.run(resume, key="fixture", direction="software", finder=lambda q,k:[("greenhouse","fiction","31")],
+                       loader=lambda ats,tenant:("Fiction", [posting]))
+                page = demo.listing()
+                supported = language != "Python"
+                self.assertEqual([j["id"] for j in page["jobs"]], ["31"] if supported else [])
+                req, = [r for r in rs.resume_evidence.compare(jd,resume)["items"] if r["jd_text"] == quote]
+                self.assertEqual(req["verdict"], "direct" if supported else "not_found")
+                if supported:
+                    self.assertEqual(req["matched"], [language])
+                    self.assertEqual(req["evidence"][0]["line_id"], 3)
+                    continue
+                held, = page["discovery"]["language_review"]
+                self.assertEqual(held["routing_quote"], quote)
+                self.assertEqual(held["language_options"], ["C","C++","Rust","Java","Go"])
+                old = rs.read_state()
+                old["language_review"] = []
+                old["jobs"] = [dict(held)]
+                old["jobs"][0].pop("routing_quote")
+                old["jobs"][0].pop("language_options")
+                old["diagnostics"]["qualified"] = 1
+                career.save(career.OUT/"resume_discovery.json", old)
+                refreshed = demo.listing()
+                self.assertEqual(refreshed["jobs"], [])
+                self.assertEqual(refreshed["discovery"]["language_review"][0]["routing_quote"], quote)
+
     def test_language_alternative_in_search_and_cached_results(self):
         quote = "Experience developing with C++ or Java."
         jd = "We build dispatch software.\nRequired qualifications:\n" + quote
@@ -67,6 +138,7 @@ class SearchFlow(unittest.TestCase):
         self.assertEqual(ev.development_requirement(flat), quote)
         for line, supported in (
             ("Developed Java services.", True), ("Used C++ to implement the scheduler.", True),
+            ("Developed Java-based services.", True),
             ("Built a prototype in Java.", True), ("- Built dispatch services\n  using C++.", True),
             ("Built and maintained REST APIs in Java.", True), ("Designed and built C++ services.", True),
             ("Built a dispatch API using C++.", True), ("Developed web tools in JavaScript.", False),

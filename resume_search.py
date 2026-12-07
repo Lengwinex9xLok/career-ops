@@ -379,7 +379,7 @@ def group_listings(jobs, preferences, graduation=None, rejected=None, *, check_m
         graduation = graduation_evidence(resume)
         check_masters = lacks_cs_masters_evidence(resume)
     confirmed = (resume.get("confirmed_text") or "") if resume and resume.get("confirmed") is True else ""
-    check_language = confirmed.strip() and not resume_evidence.development_example(resume_evidence.evidence(confirmed))
+    entries = resume_evidence.evidence(confirmed) if confirmed.strip() else None
     main = []
     groups = {key: [] for key in LISTING_GROUPS}
     for job in jobs:
@@ -406,10 +406,15 @@ def group_listings(jobs, preferences, graduation=None, rejected=None, *, check_m
             groups["experience_review"].append(dict(job, routing_quotes=quotes))
         elif check_masters and (degree_quote := cs_masters_quote(job)):
             groups["education_review"].append(dict(job, routing_quote=degree_quote))
-        elif check_language and (language_quote := resume_evidence.development_requirement(jd)):
-            groups["language_review"].append(dict(job, routing_quote=language_quote))
         else:
-            main.append(job)
+            requirements = resume_evidence.development_requirements(jd) if entries is not None else ()
+            for quote, options in requirements:
+                example, source_unverified = resume_evidence.development_support(quote, options, entries)
+                if not example or source_unverified:
+                    groups["language_review"].append(dict(job, routing_quote=quote, language_options=list(options)))
+                    break
+            else:
+                main.append(job)
     return main, groups
 
 def match_details(job,value):
