@@ -38,6 +38,12 @@ NO_VISA = re.compile(r"\b(?:no|without|(?:will not|cannot|can.t|unable to|not ab
 YES_VISA = re.compile(r"\b(?:offers?|provides?) (?:work |employment |immigration |visa )sponsorship\b|\b(?:visa|immigration|employment) sponsorship (?:is )?(?:available|provided|offered)\b",re.I)
 YEARS = re.compile(r"\b(\d{1,2})(?:\s*[-–—]\s*\d{1,2}|\+)?\s+years?\s+(?:of\s+)?(?:[\w+#-]+\s+){0,4}experience\b",re.I)
 YEAR_WORDS = {word: n for n, word in enumerate("one two three four five six seven eight nine ten".split(), 1)}
+YOE_RANGE = re.compile(r"\b(\d{1,2})\s*[-–—]\s*(\d{1,2})\s+YOE\b(?!\s+(?:in|with|using|of|on)\b)", re.I)
+STRICT_YEARS = re.compile(
+    r"(?:^|:\s*|\b(?:you (?:have|must have)|(?:candidates?|applicants?) (?:with|must have))\s+)"
+    r"less than (\d{1,2}|" + "|".join(YEAR_WORDS) + r") years?\b"
+    r"(?: of (?:(?:software )?engineering |professional |relevant )?experience\b)?"
+    r"(?=\s*(?:[.!?;]|$))", re.I)
 WRITTEN_MINIMUM = re.compile(
     r"(?:^\s*(?:[-*•]\s*)?|:\s*|\b(?:you|applicants?|candidates?)\s+(?:must have|need(?:s)?|are required to have)\s+)"
     r"(?:a\s+)?(?:minimum(?: of)?|at least)\s+(" + "|".join(YEAR_WORDS) + r")\s+years?\b"
@@ -71,6 +77,31 @@ def minimum_years(text):
             if not re.search(r"\b(?:no|not|or)\b",clause,re.I):
                 minimum=max([minimum]+[YEAR_WORDS[m.casefold()] for m in WRITTEN_MINIMUM.findall(clause)])
     return minimum
+
+def experience_boundary_quotes(text, years):
+    """Find two role-level statements that disagree at the user's exact upper boundary."""
+    if years is None or "yoe" not in text.lower():
+        return []
+    inclusive = strict = None
+    preferred = False
+    for index, raw in enumerate(re.split(r"(?<=[.!?])\s+|[\r\n]+", text)):
+        sentence = re.sub(r"^\s*[-*•]\s+", "", raw).strip()
+        if re.match(r"(?:preferred qualifications|nice to have|bonus points)\b", sentence, re.I):
+            preferred = True
+        elif re.match(r"(?:requirements|required qualifications|minimum qualifications|basic qualifications)\b", sentence, re.I):
+            preferred = False
+        if preferred or re.search(r"\b(?:preferred|optional|ideally|either)\b", sentence, re.I):
+            continue
+        if not inclusive and any(int(low) <= years == int(high) for low, high in YOE_RANGE.findall(sentence)):
+            inclusive = (index, sentence)
+        cap = STRICT_YEARS.search(sentence)
+        if cap and not strict:
+            limit = cap[1].lower()
+            if (int(limit) if limit.isdecimal() else YEAR_WORDS[limit]) == years:
+                strict = (index, sentence)
+        if inclusive and strict:
+            return list(dict.fromkeys(quote for _, quote in sorted((inclusive, strict))))
+    return []
 
 def reason(job, p):
     title=job.get("title","")

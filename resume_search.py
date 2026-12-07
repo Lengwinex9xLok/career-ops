@@ -266,9 +266,11 @@ LOCATION_RULE = re.compile(
     r"(?:(?:,\s*(?:or\s+)?|\s+(?:or|and)\s+)(?:the )?" + COUNTRY + r")*"
     r"(?:\s+only)?(?=\s*(?:[.!?;]|$)|\s+and work (?:remotely|from)\b)", re.I)
 
+LISTING_GROUPS = ("location_review", "experience_review", "talent_pool")
+
 def group_listings(jobs, preferences):
     main = []
-    groups = {"location_review": [], "talent_pool": []}
+    groups = {key: [] for key in LISTING_GROUPS}
     for job in jobs:
         jd = job.get("description", "")
         if preferences["years"] is not None and prefs.minimum_years(jd) > preferences["years"]:
@@ -281,6 +283,10 @@ def group_listings(jobs, preferences):
         restriction = LOCATION_RULE.search(jd) if prefs.US.search(job.get("location") or "") else None
         if restriction:
             groups["location_review"].append(dict(job, routing_quote=restriction.group()))
+            continue
+        quotes = prefs.experience_boundary_quotes(jd, preferences["years"])
+        if quotes:
+            groups["experience_review"].append(dict(job, routing_quotes=quotes))
         else:
             main.append(job)
     return main, groups
@@ -354,7 +360,7 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read,
                 last_success=last,status="ready",queries=len(plan),added=0,new_companies=0,
                 roles=[x["aliases"][0] for x in items[:8]],jobs=previous.get("jobs",[]) if same else [])
     if same:
-        for group in ("location_review", "talent_pool"):
+        for group in LISTING_GROUPS:
             if group in previous:
                 status[group] = previous[group]
     def finish(code):
@@ -513,12 +519,14 @@ def dashboard():
         return [],{"status":"not_run"}
     result=dict(result)
     jobs=result.pop("jobs",[])
-    if "talent_pool" not in result:
+    if any(key not in result for key in LISTING_GROUPS):
         # Reclassify older snapshots without repeating their network searches.
+        previous_main = len(jobs)
+        jobs = jobs + [job for key in LISTING_GROUPS for job in result.get(key, [])]
         previous_count = len(jobs)
         jobs, groups = group_listings(jobs, career.search_preferences())
         result.update(groups)
-        result["reclassified"] = previous_count != len(jobs)
+        result["reclassified"] = previous_main != len(jobs)
         if "diagnostics" in result:
             rejected = Counter(result["diagnostics"].get("rejected", {}))
             over_limit = previous_count - len(jobs) - sum(map(len, groups.values()))

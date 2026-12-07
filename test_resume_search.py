@@ -25,6 +25,63 @@ def docx(lines):
     return base64.b64encode(stream.getvalue()).decode()
 
 class SearchFlow(unittest.TestCase):
+    def test_experience_boundary_search_and_cached_disclosure(self):
+        inclusive = "This role is for candidates with 0–2 YOE and an interest in APIs."
+        exclusive = "You have less than two years of engineering experience."
+        description = f"About the role. {inclusive}\nRequirements:\n - {exclusive} We build Python APIs."
+        resume = dict(confirmed=True, confirmed_text="Software engineer with two years of experience building Python APIs.")
+        posting = dict(id="7", title="Software Engineer", content=description, location={"name": "United States"},
+                       absolute_url="https://job-boards.greenhouse.io/fiction/jobs/7")
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(career, ROOT=Path(folder),
+                DATA=Path(folder)/"data", OUT=Path(folder)/"out"):
+            career.save(career.DATA/"my_resume.json", resume)
+            career.save(career.DATA/"search_preferences.json", dict(career.prefs.DEFAULT, years=2))
+            def search():
+                rs.run(resume, key="fixture", direction="software", finder=lambda q,k:[("greenhouse","fiction","7")],
+                       loader=lambda ats,tenant:("Fiction", [posting]))
+            search()
+            page = demo.listing()
+            self.assertEqual([j["id"] for j in page["jobs"]], [])
+            held, = page["discovery"]["experience_review"]
+            self.assertEqual(held["routing_quotes"], [inclusive, exclusive])
+            self.assertTrue(all(q in held["description"] for q in held["routing_quotes"]))
+            self.assertEqual(page["discovery"]["diagnostics"]["qualified"], 0)
+            legacy = rs.read_state()
+            legacy.pop("experience_review")
+            legacy["jobs"] = [dict(held, routing_quotes=[])]
+            pool = dict(held, id="8", title="Talent Pool", url=held["url"]+"8")
+            legacy["talent_pool"] = [pool]
+            career.save(career.OUT/"resume_discovery.json", legacy)
+            page = demo.listing()
+            self.assertEqual(page["jobs"], [])
+            self.assertEqual(page["discovery"]["experience_review"][0]["routing_quotes"], [inclusive, exclusive])
+            self.assertEqual([j["id"] for j in page["discovery"]["talent_pool"]], ["8"])
+            # The candidate controls this comparison through the saved experience setting.
+            career.save(career.DATA/"search_preferences.json", dict(career.prefs.DEFAULT, years=1))
+            search()
+            adjusted = demo.listing()
+            self.assertEqual([j["id"] for j in adjusted["jobs"]], ["7"])
+            self.assertEqual(adjusted["discovery"]["experience_review"], [])
+
+    def test_experience_boundary_controls(self):
+        first = "Candidates should have 0-2 YOE."
+        second = "You have less than two years of engineering experience."
+        for years, jd, review in (
+            (2, second+" "+first, True), (1, first+" "+second, False),
+            (None, first+" "+second, False), (2, first, False), (2, second, False),
+            (2, first+" The company was founded less than two years ago.", False),
+            (2, first+" Our team members average less than two years of engineering experience.", False),
+            (2, first+"\nPreferred qualifications:\n"+second, False),
+            (2, first+" You have less than two years of SQL experience.", False),
+            (2, "Candidates with 0-2 YOE in Python may apply. "+second, False),
+        ):
+            job = dict(id="fiction", title="Software Engineer", description=jd)
+            with self.subTest(years=years, jd=jd):
+                main, groups = rs.group_listings([job], dict(career.prefs.DEFAULT, years=years))
+                self.assertEqual(bool(main), not review)
+                if review:
+                    self.assertEqual(groups["experience_review"][0]["routing_quotes"], [second, first])
+
     def test_search_routes_years_location_and_pool_before_display(self):
         row = dict(confirmed=True, confirmed_text="Software engineer with two years of experience. Built Python APIs.")
         descriptions = {

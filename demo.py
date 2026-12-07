@@ -170,12 +170,12 @@ def listing():
     canon=lambda u: urlsplit(u)._replace(query="",fragment="").geturl().rstrip("/")
     by_url={canon(j["url"]):j for j in jobs}
     fresh=[]
-    for job in [*discovered, *discovery.get("location_review", []), *discovery.get("talent_pool", [])]:
+    for job in discovered + [j for key in resume_search.LISTING_GROUPS for j in discovery.get(key, [])]:
         if career.duplicate(job,history): continue
         item=by_id.get(career.job_key(job)) or by_url.get(canon(job["url"]))
         if item is not None:
             item["also_discovered"]=True
-            if job.get("routing_quote"):
+            if job.get("routing_quote") or job.get("routing_quotes"):
                 item.update(description=job["description"], title=job["title"], location=job["location"])
         else:
             fresh.append(job)

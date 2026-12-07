@@ -213,7 +213,7 @@ function render(){
  const q=$("search").value.trim().toLowerCase(), lane=$("lane").value;
  const waiting=state.roleId && data.discovery?.direction!==state.roleId;
  const rows=waiting?[]:state.roleId?data.jobs.filter(j=>j.source==="resume-discovery"||j.also_discovered):data.jobs;
- for(const [key,id,label] of [["location_review","location-review","地点待核对"],["talent_pool","talent-pool","人才池"]]){
+ for(const [key,id,label] of [["location_review","location-review","地点待核对"],["experience_review","experience-review","年限待核对"],["talent_pool","talent-pool","人才池"]]){
   const group=$(id);
   const jobs=(waiting?[]:data.discovery?.[key]||[]).filter(j=>!state.roleId||j.source==="resume-discovery"||j.also_discovered);
   group.hidden=!jobs.length;
@@ -224,11 +224,16 @@ function render(){
     if(url.protocol!=="https:")throw new Error();
     const link=node("a",title);link.href=url.href;link.target="_blank";link.rel="noopener noreferrer";li.append(link);
    }catch{li.append(title);}
-   li.append(node("p",(key==="location_review"?"地点字段："+j.location+"。":"")+"招聘原文："+j.routing_quote));
+   if(key==="experience_review"){
+    li.append(node("p","你的经验年限刚好在上限。一处包含这一年限，另一处要求低于它，请向招聘方核对。"));
+    for(const quote of j.routing_quotes)li.append(node("blockquote",quote));
+   }else{
+    li.append(node("p",(key==="location_review"?"地点字段："+j.location+"。":"")+"招聘原文："+j.routing_quote));
+   }
    return li;
   }));
  }
- msg("held",(data.scan?.excluded||[]).length+(data.curatedHeld||0)+(waiting?0:(data.discovery?.location_review||[]).length));
+ msg("held",(data.scan?.excluded||[]).length+(data.curatedHeld||0)+(waiting?0:(data.discovery?.location_review||[]).length+(data.discovery?.experience_review||[]).length));
  msg("count",waiting||data.sample?"—":rows.length);
  showDiscovery(waiting?{status:"not_run"}:data.discovery||{});
  const list=rows.filter(j=>(!lane||j.lane===lane)&&[j.company,j.title,j.location].join(" ").toLowerCase().includes(q));
