@@ -11,7 +11,10 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 import career
+import job_preferences as prefs
 import profile_discovery as profile
+import public_postings
+import resume_evidence
 import resume_library
 import workday_public as workday
 
@@ -19,9 +22,14 @@ import workday_public as workday
 # strings can reach search. Resume lines, filenames and user information stay here.
 EXTRA = (
     ("actuarial", "Insurance risk", ("actuarial analyst", "reserving analyst"), ("actuarial", "reserving", "ibnr", "loss ratio", "earned premium")),
-    ("analytics", "Other", ("data analyst", "business intelligence analyst"), ("data analytics", "dashboard", "power bi", "tableau", "data visualization")),
+    ("analytics", "Other", ("data analyst", "business intelligence analyst"), ("data analytics", "dashboard", "power bi", "tableau", "data visualization", "cohort analysis", "cohort retention", "retention by cohort")),
     ("data-engineering", "Other", ("data engineer", "analytics engineer"), ("etl", "data pipeline", "data warehouse", "lakehouse", "data engineering")),
-    ("software", "Other", ("software developer", "application developer"), ("software development", "backend", "front end", "frontend", "react", "typescript", "rest api")),
+    ("software", "Other", ("software engineer", "software developer", "software development engineer", "SDE", "software engineer I", "application developer"), ("software engineer", "software developer", "application developer", "software development", "backend", "front end", "frontend", "react", "typescript", "rest api")),
+    ("backend", "Other", ("backend engineer", "backend software engineer", "back-end developer"), ("backend", "back end", "server side", "rest api", "microservices")),
+    ("frontend", "Other", ("frontend engineer", "front-end developer", "frontend software engineer", "front-end engineer"), ("frontend", "front end", "react", "web components")),
+    ("audio-software", "Other", ("audio software engineer", "audio DSP engineer", "audio software developer"), ("audio filter", "audio processing", "audio software", "audio dsp", "audio plugin")),
+    ("signal-processing", "Other", ("signal processing engineer", "DSP engineer", "digital signal processing engineer"), ("signal processing", "dsp latency", "dsp algorithm", "digital filter", "fir filter", "iir filter")),
+    ("database", "Other", ("database developer", "database engineer", "SQL developer"), ("postgresql", "sql server", "database design", "database development", "stored procedures", "query optimization")),
     ("product", "Other", ("product analyst", "product operations analyst"), ("product analytics", "user research", "product strategy", "product operations", "product management")),
     ("accounting", "Other", ("financial analyst", "accounting analyst"), ("accounting", "financial reporting", "financial statement", "financial modeling", "budgeting")),
     ("marketing", "Other", ("marketing analyst", "growth analyst"), ("marketing analytics", "marketing campaign", "search engine optimization", "customer acquisition", "conversion rate")),
@@ -48,13 +56,23 @@ BOARD_HOST = {
     "lever-eu":"https://api.eu.lever.co/v0/postings/",
 }
 JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,90}\Z")
-US = re.compile(r"\b(?:united states|usa|us|u\.s\.|new york|san francisco|boston|chicago|seattle|atlanta|denver|austin|houston|washington|durham|raleigh|dallas|phoenix|philadelphia|los angeles|san diego|pittsburgh|miami)\b|,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b", re.I)
 
 def evidence(row):
     return row.get("confirmed_text") or row.get("text") or ""
 
+def direction_evidence(row):
+    selected = set(row.get("focus_lines", []))
+    text = evidence(row)
+    if not selected: return text
+    return "\n".join(line if n in selected else "" for n,line in enumerate(text.splitlines(),1))
+
+def workbench_plan():
+    return career.read_json(career.DATA/"workbench_plan.json", {"stage":"","title":""})
+
 def revision(row):
-    return hashlib.sha256((str(row.get("imported",""))+"\n"+evidence(row)).encode()).hexdigest()
+    payload = [row.get("imported",""), evidence(row), row.get("focus_lines",[]),
+               career.search_preferences(), workbench_plan()["title"]]
+    return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
 
 def selection(value, words):
     s = " "+career.norm(value)+" "
@@ -84,6 +102,7 @@ def tracks(value):
 def make_queries(items, value):
     # Interleave role families; add one explicitly detected transferable skill only
     # on the second pass. Never interpolate resume/JD free text.
+    context = prefs.query_context(career.search_preferences())
     skills = selection(value, SKILLS)
     rows = []
     subset=items[:6]
@@ -94,14 +113,43 @@ def make_queries(items, value):
             aliases=item["aliases"]
             if len(aliases)<=i: continue
             role=aliases[i]
-            q=f"{role} jobs entry level associate early career United States"
+            q=f"{role} jobs {context}".strip()
             if i and item.get("public_terms"): q+=" "+item["public_terms"][0]
             rows.append((item["key"],q))
     if not rows and len(skills)>=2:
-        rows.append(("skills", f'"data analyst" jobs careers United States {skills[0]} {skills[1]}'))
-    specialized=[(t["key"],t["aliases"][0]+" jobs United States site:myworkdayjobs.com")
-                 for t in ([adjacent] if adjacent else [])+subset[:2]]
-    return (specialized+rows)[:10]
+        rows.append(("skills", f'"data analyst" jobs careers {context} {skills[0]} {skills[1]}'))
+    if not rows:
+        return []
+    # Keep one broad query per role. Use spare slots for separate sources so a
+    # large platform cannot occupy all twelve results of every query.
+    primary = rows[:max(1, len(subset))]
+    specialized = []
+    for index, domain in enumerate(("myworkdayjobs.com", *public_postings.DOMAINS)):
+        key, query = primary[index % len(primary)]
+        specialized.append((key, f"{query} site:{domain}"))
+    return (primary + specialized + rows[len(primary):])[:10]
+
+def direction_choices(value):
+    found = tracks(value)
+    known = {t["key"] for t in found}
+    for key, lane, aliases, phrases in (*profile.TRACKS, *EXTRA):
+        if key not in known:
+            found.append(dict(key=key, lane=lane, aliases=aliases, phrases=phrases,
+                              evidence=[], public_terms=[], jd_hits=[]))
+    title=workbench_plan()["title"]
+    if title:
+        found.append(dict(key="my-target",lane="Other",aliases=(title,),phrases=(title,),
+                          evidence=[],public_terms=[],jd_hits=[]))
+    return found
+
+def direction_queries(item, preferences=None):
+    context = prefs.query_context(career.search_preferences() if preferences is None else preferences)
+    titles = list(item["aliases"])
+    if item["key"] in ("backend", "database"):
+        titles.append("software engineer " + item["key"])
+    queries = [(title + " jobs " + context).strip() for title in titles]
+    domains = ("myworkdayjobs.com", *public_postings.DOMAINS)
+    return (queries + [queries[i % len(queries)] + " site:" + domain for i, domain in enumerate(domains)])[:10]
 
 def public_json(url, payload=None, key=""):
     headers = {"Accept":"application/json","User-Agent":"CareerOps/1.0 public job discovery"}
@@ -118,6 +166,8 @@ def identity(link):
         if u.scheme!="https": return None
         w=workday.parse_url(link)
         if w: return ("workday",w[0],workday.canonical(w))
+        posting = public_postings.identity(u)
+        if posting: return posting
         if u.netloc.lower() not in ATS: return None
     except ValueError:
         return None
@@ -130,7 +180,10 @@ def identity(link):
     return atlas,pts[0].lower(),pts[1].lower()
 
 def search(q,key):
-    domains=["myworkdayjobs.com"] if "site:myworkdayjobs.com" in q else [*ATS,"myworkdayjobs.com"]
+    domains = [*ATS, "myworkdayjobs.com", *public_postings.DOMAINS]
+    targeted = q.rsplit(" site:", 1)
+    if len(targeted) == 2 and targeted[1] in domains:
+        domains = [targeted[1]]
     response = public_json("https://api.tavily.com/search",
         dict(query=q,search_depth="basic",max_results=12,include_answer=False,
              include_raw_content=False,auto_parameters=False,include_domains=domains), key)
@@ -155,6 +208,7 @@ def job_from(atlas,token,name,j,rejections=None):
         return None
     ash=atlas=="ashby"
     gh=atlas.startswith("greenhouse")
+    employment = workplace = ""
     if gh:
         url=j.get("absolute_url")
         id_=str(j.get("id",""))
@@ -163,7 +217,9 @@ def job_from(atlas,token,name,j,rejections=None):
         desc=career.clean(j.get("content"))
         published=j.get("updated_at") or ""
     elif ash:
-        if j.get("isListed") is False or j.get("employmentType") not in ("FullTime",None): return reject("inactive_or_not_fulltime")
+        if j.get("isListed") is False: return reject("inactive_or_not_fulltime")
+        employment = j.get("employmentType") or ""
+        workplace = j.get("workplaceType") or ("Remote" if j.get("isRemote") else "")
         url=j.get("jobUrl")
         title=j.get("title")
         loc=j.get("location") or ""
@@ -172,8 +228,8 @@ def job_from(atlas,token,name,j,rejections=None):
         id_=(identity(url) or ("","",""))[2]
     else:
         category=j.get("categories") or {}
-        commitment=(category.get("commitment") or "").lower()
-        if commitment and not re.search(r"full.time",commitment): return reject("inactive_or_not_fulltime")
+        employment = category.get("commitment") or ""
+        workplace = j.get("workplaceType") or ""
         url=j.get("hostedUrl")
         id_=str(j.get("id",""))
         title=j.get("text")
@@ -184,17 +240,19 @@ def job_from(atlas,token,name,j,rejections=None):
         published=""
     if not isinstance(title,str) or not title or not desc: return reject("missing_jd")
     if profile.CLOSED.search(desc): return reject("inactive_or_not_fulltime")
-    if not US.search(loc): return reject("location")
-    if HARD_ELIGIBILITY.search(desc): return reject("clearance_or_citizenship")
     # The official API may return an employer's custom canonical HTTPS URL.
     try: u=urlsplit(url or "")
     except ValueError: return None
     if u.scheme!="https" or not u.hostname or u.username or u.password or not id_: return None
-    return dict(id=id_,company=name,title=title,location=loc,description=desc[:18000],
+    return dict(id=id_,company=name,title=title,location=loc,description=desc,
                 url=urlunsplit(u._replace(fragment="")),published=published,source="resume-discovery",
-                ats=atlas, board_token=token)
+                ats=atlas, board_token=token, employment=employment, workplace=workplace)
 
-HARD_ELIGIBILITY = re.compile(r"\bactive\s+(?:(?:TS/SCI|top secret|secret|security)\s+)+(?:security\s+)?clearance\b|\b(?:must be|requires?|only)\s+(?:a\s+)?(?:U\.?\s*S\.?|United States)\s+citizen(?:ship)?\b|\b(?:U\.?\s*S\.?|United States)\s+citizenship\s+(?:is\s+)?required\b", re.I)
+HARD_ELIGIBILITY = prefs.HARD_ELIGIBILITY
+NON_VACANCY_TITLE = re.compile(
+    r"\b(?:test posting|dummy posting|do not apply)\b|"
+    r"(?:^|[\s:|\-])(?:talent (?:pool|community)|general application|expression of interest)"
+    r"\s*(?:$|[:|\-–—])", re.I)
 
 def match_details(job,value):
     if not value.strip() or not job.get("description"): return None
@@ -205,48 +263,63 @@ def match_details(job,value):
     gaps=[p for p in jd if p not in hits]
     return dict(hits=hits,gaps=gaps,total=len(jd),overlap=len(hits),eligibility=(
         "clearance_or_citizenship" if HARD_ELIGIBILITY.search(d) else
-        "sponsorship" if profile.NO_SPONSOR.search(d) else
+        "sponsorship" if prefs.visa_status(d)=="no" else
         "experience" if max((int(x.group(1)) for x in profile.YEARS.finditer(d)),default=0)>=3 else ""))
 
-def matched(job, items, value, rules, history, rejections=None):
+def matched(job, items, value, rules, history, rejections=None, direction=None):
     def reject(reason):
         if rejections is not None: rejections[reason]+=1
         return None
     title,d=job["title"],job["description"]
+    if NON_VACANCY_TITLE.search(title) or (
+            re.search(r"\btest\b", title, re.I) and len(re.findall(r"(?im)^\s*test\s*$", d)) >= 2):
+        return reject("non_vacancy")
     if career.duplicate(job,history): return reject("already_applied")
-    if (not career.in_scope(title,job["location"],rules) or
-        (rules.get("hide_generic_tech",True) and profile.GENERIC.search(title))):
+    reason = prefs.reason(job, rules.get("preferences",prefs.DEFAULT))
+    if reason: return reject(reason)
+    custom_title = direction=="my-target" and any(selection(title,t["aliases"]) for t in items)
+    specialty = direction in ("backend", "database", "frontend", "audio-software", "signal-processing")
+    if rules.get("hide_generic_tech",True) and profile.GENERIC.search(title) and not custom_title and not (
+            (direction == "software" or specialty) and "software engineer" in title.lower()):
         return reject("title_or_scope")
-    if rules.get("hide_possible_no_sponsorship",True) and profile.NO_SPONSOR.search(d):
-        return reject("sponsorship")
-    if max((int(x.group(1)) for x in profile.YEARS.finditer(d)),default=0)>=3:
-        return reject("experience")
     overlap = selection(d, selection(value,SKILLS))
     options=[]
     for item in items:
         in_title=profile.signals(title,(*item["aliases"],*item["phrases"]))
         in_jd=profile.signals(d,item["phrases"])
-        if in_title or (len(in_jd)>=2 and overlap and re.search(r"\b(?:analyst|associate|specialist|engineer|developer)\b",title,re.I)):
-            options.append((len(in_title)*4+len(in_jd)*2+len(overlap),item["lane"],in_title or in_jd))
+        if specialty:
+            relevant = in_title or (in_jd and re.search(r"\b(?:engineer|developer|programmer|sde)\b",title,re.I))
+        else:
+            relevant = in_title or (len(in_jd)>=2 and overlap and re.search(r"\b(?:analyst|associate|specialist|engineer|developer)\b",title,re.I))
+        if relevant:
+            options.append((len(in_title)*4+len(in_jd)*2+len(overlap),item["lane"],in_title or in_jd,
+                            bool(in_title and not in_jd and not overlap)))
     if not options and not items and len(overlap)>=2 and "data analyst" in career.norm(title):
-        options=[(len(overlap)+3,"Other",["data analyst"])]
+        options=[(len(overlap)+3,"Other",["data analyst"],False)]
     if not options: return reject("weak_match")
-    score,lane,signals=max(options,key=lambda o:o[0])
-    return dict(job,lane=lane,matched=", ".join((signals+overlap)[:5]),flags=career.flags(job),score=score)
+    score,lane,signals,title_only=max(options,key=lambda o:o[0])
+    return dict(job,lane=lane,matched=", ".join((signals+overlap)[:5]),flags=career.flags(job),score=score,
+                title_only_match=title_only,sponsorship_status=prefs.visa_status(d))
 
 def read_state():
     return career.read_json(career.OUT/"resume_discovery.json",{})
 
-def run(row, key=None, finder=search, loader=board, workday_loader=workday.read):
-    value=evidence(row)
+def run(row, key=None, finder=search, loader=board, workday_loader=workday.read, direction=None):
+    value=direction_evidence(row)
     rev=revision(row)
     previous=read_state()
-    same=previous.get("revision")==rev
+    same=previous.get("revision")==rev and previous.get("direction")==direction
     last=previous.get("last_success","") if same else ""
-    items=tracks(value)
-    plan=make_queries(items,value)
+    if direction is None:
+        items=tracks(value)
+        plan=make_queries(items,value)
+    else:
+        items = [t for t in direction_choices(value) if t["key"] == direction]
+        if not items:
+            raise ValueError("请选择列表中的职位方向。")
+        plan = [(direction, query) for query in direction_queries(items[0])]
     key=key if key is not None else os.getenv("TAVILY_API_KEY","")
-    status=dict(revision=rev,time=dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+    status=dict(revision=rev,direction=direction,time=dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                 last_success=last,status="ready",queries=len(plan),added=0,new_companies=0,
                 roles=[x["aliases"][0] for x in items[:8]],jobs=previous.get("jobs",[]) if same else [])
     def finish(code):
@@ -271,11 +344,21 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read)
             for link in links:
                 if link: leads.setdefault(link,q)
     # Verify only IDs surfaced in this search and request only known public ATS endpoints.
-    pairs=list(dict.fromkeys((x[0],x[1]) for x in leads if x[0]!="workday"))[:24]
-    wd=[]; wd_hosts=set()
+    pairs=list(dict.fromkeys((x[0],x[1]) for x in leads if x[0] not in public_postings.PROVIDERS and x[0]!="workday"))[:24]
+    wd_hosts = {}
+    wd_ids = set()
+    wd_duplicates = 0
     for lead in leads:
-        if lead[0]!="workday" or lead[1] in wd_hosts or len(wd)>=10: continue
-        wd.append(lead); wd_hosts.add(lead[1])
+        if lead[0] != "workday": continue
+        parsed = workday.parse_url(lead[2])
+        if not parsed: continue
+        identity_key = (parsed[0], parsed[2].casefold() or lead[2])
+        if identity_key in wd_ids:
+            wd_duplicates += 1
+            continue
+        wd_ids.add(identity_key)
+        wd_hosts.setdefault(parsed[0], []).append(lead)
+    wd = [group[i] for i in range(10) for group in wd_hosts.values() if i < len(group)][:10]
     verified={}; rejected=Counter(); present=set()
     with cf.ThreadPoolExecutor(max_workers=6) as pool:
         for (atlas,token),future in [(b,pool.submit(loader,*b)) for b in pairs]:
@@ -291,6 +374,38 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read)
                 record=job_from(atlas,token,name,j,rejected)
                 if record:
                     verified[lead]=dict(record,discovered_by=leads[lead],verified_at=status["time"])
+    # Group feed hits by employer. SmartRecruiters exposes the full JD at a
+    # per-posting endpoint, so one closed hit cannot discard its siblings.
+    grouped = {}
+    for provider, tenant, job_id in leads:
+        if provider in public_postings.PROVIDERS:
+            group = (provider, tenant, job_id if provider == "smartrecruiters" else "")
+            grouped.setdefault(group, set()).add(job_id)
+    # Share the request budget across providers before taking a second group.
+    groups = list(grouped)
+    buckets = [[g for g in groups if g[0] == provider] for provider in sorted(public_postings.PROVIDERS)]
+    selected = [bucket[i] for i in range(max(map(len, buckets))) for bucket in buckets if i < len(bucket)][:24]
+    with cf.ThreadPoolExecutor(max_workers=4) as pool:
+        requests = [(g, pool.submit(public_postings.load, *g[:2], grouped[g])) for g in selected]
+        for (provider, tenant, _), future in requests:
+            try:
+                postings = future.result()
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                failures += 1
+                continue
+            for job in postings:
+                lead = (provider, tenant, job["id"])
+                if lead not in leads or lead in present:
+                    continue
+                present.add(lead)
+                desc = job["description"]
+                if not desc or not job["title"]:
+                    rejected["missing_jd"] += 1
+                elif profile.CLOSED.search(desc):
+                    rejected["inactive_or_not_fulltime"] += 1
+                else:
+                    verified[lead] = dict(job, ats=provider, board_token=tenant, source="resume-discovery",
+                                          discovered_by=leads[lead], verified_at=status["time"])
     wd_verified=0; wd_unavailable=0; pending=[]
     def pending_url(lead,reason):
         if len(pending)>=8: return
@@ -307,24 +422,26 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read)
             if not record:
                 wd_unavailable+=1; pending_url(lead,"unverified"); continue
             wd_verified+=1;present.add(lead)
-            if not US.search(record["location"]):
-                rejected["location"]+=1
-            elif HARD_ELIGIBILITY.search(record["description"]):
-                rejected["clearance_or_citizenship"]+=1
-            elif "PART_TIME" in record.get("employment",""):
-                rejected["inactive_or_not_fulltime"]+=1
-            else:
-                verified[lead]=dict(record,discovered_by=leads[lead],verified_at=status["time"])
+            verified[lead]=dict(record,discovered_by=leads[lead],verified_at=status["time"])
     status["workday_pending"]=pending
     status["diagnostics"]=dict(leads=len(leads),checked=len(present),failures=failures,rejected=dict(rejected),
-        workday_leads=sum(x[0]=="workday" for x in leads),workday_checked=wd_verified,workday_unavailable=wd_unavailable)
-    if failures and failures>=len(plan)+len(pairs)+len(wd):
+        workday_leads=sum(x[0]=="workday" for x in leads),workday_checked=wd_verified,workday_unavailable=wd_unavailable,
+        workday_unchecked=len(wd_ids)-len(wd),workday_duplicates=wd_duplicates)
+    if failures and failures>=len(plan)+len(pairs)+len(wd)+len(selected):
         return finish("provider_error")
 
     history=career.read_json(career.DATA/"submitted.json",[])
     rules=career.load_rules()
-    rows=[m for j in verified.values() if (m:=matched(j,items,value,rules,history,rejected))]
-    rows.sort(key=lambda j:(-j["score"],j["company"],j["title"]))
+    rows=[m for j in verified.values() if (m:=matched(j,items,value,rules,history,rejected,direction))]
+    if direction:
+        for job in rows:
+            verdicts = Counter(item["verdict"] for item in resume_evidence.compare(job["description"],row,job["company"])["items"])
+            job["direct_requirements"] = verdicts["direct"]
+            job["transferable_requirements"] = verdicts["transferable"]
+        rows.sort(key=lambda j:(-j["direct_requirements"],-j["transferable_requirements"],
+                                j["title_only_match"],-j["score"],j["company"],j["title"]))
+    else:
+        rows.sort(key=lambda j:(-j["score"],j["company"],j["title"]))
     keys=set()
     links=set()
     output=[]
@@ -334,6 +451,7 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read)
         if k in keys or link in links: continue
         keys.add(k);links.add(link);output.append(j)
     output=output[:20]
+    status["diagnostics"]["candidates_by_source"] = dict(Counter(j["ats"] for j in output))
     status["diagnostics"].update(qualified=len(output),rejected=dict(rejected))
     baseline,_=career.dashboard_jobs()
     existing={career.job_key(j) for j in [*status["jobs"],*baseline]}

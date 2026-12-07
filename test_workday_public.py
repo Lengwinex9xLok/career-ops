@@ -19,6 +19,7 @@ class WorkdayTests(unittest.TestCase):
         row=w.from_html(p,code({"@graph":[PAYLOAD]}))
         self.assertEqual((row["id"],row["company"],row["location"]),("R-1234","Example Inc","Boston, MA, US"))
         self.assertIsNone(w.from_html(p,code(dict(PAYLOAD,validThrough="2020-01-01")),dt.date(2026,12,3)))
+        self.assertIsNone(w.from_html(p,code(dict(PAYLOAD,identifier={"value":"R-9876"}))))
         self.assertIsNone(w.from_html(p,"<h1>Not Found</h1>"))
     def test_two_backgrounds_and_private_query(self):
         design="Private Name email@example.invalid\nDesigned usability testing in Figma; delivered wireframe and design system."

@@ -1,6 +1,32 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Career Ops</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body>
 <header><div class="brand"><span class="mark">L</span><span><b>Career Ops</b></span></div><span class="local">● 本机工作台</span></header>
-<main><section class="hero"><div><p class="eyebrow">求职工作台</p><h1>找值得投的岗。</h1><p>筛官网岗位，核对经历，再决定投不投。</p></div><button id="scan" type="button" class="primary">↻ 扫描官网岗位</button></section>
+<main><section class="hero"><div><p class="eyebrow">我的求职计划</p><h1>这次想找什么工作？</h1><p id="plan-summary">可以先写下目标，也可以从简历里的经历找方向。</p></div><div class="row"><button class="primary" type="button" id="plan-open">编辑求职目标</button><button id="start-discovery" type="button" class="secondary">从简历找方向</button></div></section>
+<section class="plan-overview" aria-label="本次求职设置"><div><strong>当前简历</strong><p id="plan-resume">尚未导入</p></div><div><strong>岗位条件</strong><p id="plan-prefs">正在读取偏好…</p><button type="button" class="secondary" id="preferences-open">求职偏好</button></div></section>
+<dialog id="plan-dialog" aria-labelledby="plan-heading"><form id="plan-form"><h2 id="plan-heading">我的求职目标</h2>
+<label>目前的求职阶段（选填，仅本机）<input id="plan-stage" maxlength="120" list="stage-examples" placeholder="选择或自己填写"><datalist id="stage-examples"><option value="在校找实习"><option value="应届求职"><option value="在职看机会"><option value="转行探索"><option value="重返职场"></datalist></label>
+<label>我想尝试的职位名称（选填）<input id="plan-title" maxlength="80" placeholder="例如 Audio Software Engineer"></label>
+<p class="muted">保存后可以用这个职位名找岗，也可以改选推荐方向。联网搜索时会发送预览中的职位词。</p>
+<p id="plan-error" role="status"></p><div class="row"><button type="submit" class="primary">保存目标</button><button type="button" id="plan-cancel" class="secondary">取消</button></div></form></dialog>
+<dialog id="preferences-dialog" aria-labelledby="preferences-title"><form id="preferences-form">
+<h2 id="preferences-title">求职偏好</h2><p class="muted">这些选择用于简历找岗和关注的招聘板。国家和职级会出现在联网搜索词中，其余条件在本机筛选。</p>
+<fieldset class="pref-group"><legend>地点与工作授权</legend><div class="pref-grid">
+<label>目标国家或地区<select name="market"><option value="">不限地区</option><option value="United States">美国</option><option value="Canada">加拿大</option><option value="United Kingdom">英国</option><option value="Germany">德国</option><option value="Singapore">新加坡</option></select></label>
+<label>地点关键词（可选）<input name="locations" placeholder="如 Toronto, London，多个地点任选其一"></label>
+<label>签证担保<select name="sponsorship"><option value="any">全部显示，标注官网口径</option><option value="exclude_no">需要担保，保留官网未写明的岗位</option><option value="yes_only">只看官网明确提供担保的岗位</option></select></label>
+<label class="pref-check"><input type="checkbox" name="hide_clearance"> 排除明确要求美国公民身份或有效安全许可的岗位</label>
+</div></fieldset><fieldset class="pref-group"><legend>岗位级别与经验</legend><div class="pref-grid">
+<label>目标职级<select name="level"><option value="">不限</option><option value="early">初级方向（排除实习和资深标题）</option><option value="intern">实习 / Co-op</option><option value="senior">资深 / 管理岗</option></select></label>
+<label>排除标题词（可选）<input name="exclude_titles" placeholder="多个英文词用逗号分隔"></label>
+<label>可接受的经验门槛（年）<input name="years" type="number" min="0" max="50" step="1" placeholder="不限"></label>
+</div></fieldset><fieldset class="pref-group"><legend>工作安排</legend><div class="pref-grid">
+<label>工作方式<select name="work_mode"><option value="">不限</option><option value="remote">远程</option><option value="hybrid">混合</option><option value="onsite">现场</option></select></label>
+<label>用工类型<select name="employment"><option value="">不限</option><option value="full">全职</option><option value="part">兼职</option><option value="contract">合同 / 临时</option><option value="intern">实习</option></select></label>
+</div>
+</fieldset>
+<p class="muted">指定工作方式或用工类型时，只保留已识别该条件的岗位。地点关键词按招聘页地点原文匹配。</p>
+<p id="preferences-feedback" role="status"></p>
+<div class="row"><button type="submit" class="primary">保存偏好</button><button type="button" id="preferences-cancel" class="secondary">取消</button></div></form></dialog>
+<p id="preferences-status" role="status"></p>
 <section class="rail below resume-library" aria-labelledby="my-resume-heading"><div class="rail-head">
 <h2 id="my-resume-heading">我的简历</h2>
 <p class="muted">原件与识别内容只保存在本机。这里不上传到招聘官网，也不替换岗位专用的英文简历。</p>
@@ -11,24 +37,40 @@
 <div id="my-resume-details" hidden>
 <button id="resume-original" class="secondary" type="button">下载原件</button>
 <button id="resume-view" class="secondary" type="button" hidden>查看原件 PDF</button>
+<button id="resume-delete" class="secondary" type="button">删除本地简历</button>
 <details id="resume-review" open><summary>查看简历文字 · 核对找岗用的经历</summary>
 <label for="resume-evidence">保留要用于找岗的经历和技能，可删掉姓名、联系方式等无关行。</label>
 <textarea id="resume-evidence" maxlength="24000" rows="10"></textarea>
 <button id="resume-confirm" class="secondary" type="button">确认这份经历</button>
 <p class="muted">确认后单独保存。不会自动修改现有求职档案或投递版简历。</p>
-<div id="resume-directions" class="muted" hidden></div>
 </details>
-<div class="row"><button id="resume-discover" type="button" class="primary">按这份简历找岗位</button><span id="company-count" class="muted"></span></div>
-<p id="discovery-status" class="muted" role="status">导入后自动找岗，也可以随时重搜。</p><div id="discovery-audit" hidden><p id="discovery-totals"></p><ul id="discovery-reasons"></ul><details id="workday-pending" hidden><summary>Workday 待核对链接 · 未加入候选</summary><ul id="workday-links"></ul></details></div>
-<p class="muted">找岗只发送通用职位和技能关键词，不发送简历原文。匹配到正在招聘的岗位会加入候选队列，不会提交申请。</p>
+<section id="resume-directions" hidden aria-labelledby="direction-heading">
+<h3 id="direction-heading" tabindex="-1">选择职位方向</h3>
+<details id="focus-details"><summary id="focus-summary">用于推荐的经历</summary><p class="muted">勾选本次想突出的一段或多段经历；留空时使用全部已确认正文。</p><div id="focus-lines"></div><button type="button" id="save-focus" class="secondary">应用经历选择</button></details>
+<div id="role-cards"></div>
+<details id="role-catalog"><summary>浏览其他职位方向</summary><label>完整职位目录<select id="role-choice"></select></label></details>
+<div id="role-context" hidden>
+<h4 id="role-selected"></h4><p id="role-evidence"></p>
+<details id="role-more" hidden><summary id="role-more-label"></summary><ul id="role-more-lines"></ul></details>
+</div>
+</section>
+<details id="query-preview" hidden><summary>预览联网搜索词</summary><ul id="query-list"></ul></details>
+<div class="row"><button id="resume-discover" type="button" class="primary" disabled>联网找岗</button><a id="role-linkedin" target="_blank" rel="noopener noreferrer" hidden>在 LinkedIn 打开 ↗</a><span id="company-count" class="muted"></span></div>
+<p id="discovery-status" class="muted" role="status">确认经历后可预览搜索词。</p><div id="discovery-audit" hidden><p id="discovery-totals"></p><ul id="discovery-reasons"></ul><details id="workday-pending" hidden><summary>Workday 待核对链接 · 未加入候选</summary><ul id="workday-links"></ul></details></div>
+<p class="muted">点联网搜索后，会将预览中的搜索词发给 Tavily。选用自填职位名时，搜索词会包含该名称。</p>
 </div></div></section>
 <section class="metrics" aria-label="扫描概况"><div><span>候选岗位</span><strong id="count">—</strong></div><div><span>已投记录</span><strong id="history">—</strong></div><div><span>去重 / 待核对</span><strong id="held">—</strong></div></section>
 <p id="status" role="status"></p><details id="issues" hidden><summary>查看扫描问题</summary><ul id="errors"></ul></details>
 <div class="workspace"><section class="rail" aria-label="岗位列表"><div class="rail-head"><h2>岗位队列</h2><label class="sr" for="search">搜索岗位</label><input id="search" type="search" placeholder="搜索公司、岗位或城市"><label class="sr" for="lane">方向</label><select id="lane"><option value="">全部方向</option><option value="Insurance risk">保险与灾害风险</option><option value="Risk and markets">市场与模型风险</option><option value="Applied AI">应用 AI</option><option value="Other">其他方向</option></select></div><div id="jobs"></div></section>
 <section class="detail" aria-label="岗位详情"><div id="empty">选一个岗位，查看匹配依据。</div><div id="detail" hidden>
 <p class="eyebrow" id="company"></p><h2 id="title"></h2><div class="row"><span id="loc"></span><a id="official" target="_blank" rel="noopener noreferrer">官网职位 ↗</a></div>
-<p id="match" class="muted"></p><section id="resume-fit" aria-label="简历匹配依据" hidden><h3 id="fit-count"></h3><p id="fit-hits"></p><p id="fit-gaps" class="muted"></p><p id="fit-eligibility"></p><small>只统计识别到的英文关键词；未命中不代表你不会，分数不代表录取概率。硬性条件单独判断。</small></section><p id="job-note" class="muted" hidden></p><button id="add-review" class="secondary" type="button">＋ 加入待投预览</button><h3>申请前核对</h3><button id="form-preview" class="secondary" type="button">读取实际网申问题 · Greenhouse</button><p id="form-status" class="muted" role="status"></p><ul id="form-fields"></ul><ul id="checks"></ul><details><summary>查看职位原文</summary><p id="jd" class="jd"></p></details>
+<p id="match" class="muted"></p><section id="resume-fit" aria-labelledby="fit-title" hidden><h3 id="fit-title">岗位要求匹配分布</h3>
+<p id="fit-status" class="muted" role="status"></p><div id="fit-chart"></div>
+<div id="fit-filters" role="group" aria-label="按证据类型查看要求"></div>
+<details id="fit-breakdown" hidden><summary id="fit-breakdown-label">查看逐条简历证据</summary><ol id="fit-items"></ol>
+<div id="fit-pages" class="row" hidden><button type="button" class="secondary" id="fit-prev" aria-controls="fit-items">上一页</button><span id="fit-page-label" role="status"></span><button type="button" class="secondary" id="fit-next" aria-controls="fit-items">下一页</button></div></details>
+<details id="fit-context" hidden><summary id="fit-context-label">查看岗位背景</summary><ul id="fit-context-list"></ul></details></section><p id="job-note" class="muted" hidden></p><button id="add-review" class="secondary" type="button">＋ 加入待投预览</button><h3>申请前核对</h3><button id="form-preview" class="secondary" type="button">读取实际网申问题 · Greenhouse</button><p id="form-status" class="muted" role="status"></p><ul id="form-fields"></ul><ul id="checks"></ul><details><summary>查看职位原文</summary><p id="jd" class="jd"></p></details>
 <div class="draft"><div class="row"><h3>英文简历要点预览</h3></div>
 <p class="muted">岗位匹配见上方。要导出 PDF，请先确认上传的简历文字；不会编造经历。</p><button id="generate" class="primary" type="button">生成建议</button>
 <p id="draft-status" role="status"></p><ul id="bullets"></ul></div></div></section></div>
-<section class="rail below" aria-label="批量预览"><div class="rail-head"><div class="row"><h2>待投批次 <span id="batch-count">0 / 3</span></h2><span class="local">不发送</span></div><button id="suggest-batch" class="secondary" type="button">&#x81EA;&#x52A8;&#x9009;&#x5165;&#x5F85;&#x5BA1;&#x6279;&#x6B21;</button><p id="batch-status" class="muted" role="status"></p><div id="batch-items"></div><details><summary>本地表单答案（留空 = 待确认）</summary><form id="answers"></form></details></div></section><section class="rail below"><details class="rail-head"><summary>扫描来源和筛选设置</summary><p>“扫描官网岗位”只扫固定招聘板；“按这份简历找岗位”会在名单外找岗位。固定板和筛选条件可在项目目录调整。</p><ul id="settings"></ul></details></section><footer>只找岗和准备材料 · 不登录、不自动申请。</footer></main></body></html>
+<section class="rail below" aria-label="批量预览"><div class="rail-head"><div class="row"><h2>待投批次 <span id="batch-count">0 / 3</span></h2><span class="local">不发送</span></div><button id="suggest-batch" class="secondary" type="button">&#x81EA;&#x52A8;&#x9009;&#x5165;&#x5F85;&#x5BA1;&#x6279;&#x6B21;</button><p id="batch-status" class="muted" role="status"></p><div id="batch-items"></div><details><summary>编辑本地申请资料</summary><form id="answers"></form></details></div></section><section class="rail below" id="board-section" hidden><details class="rail-head"><summary>单独扫描关注的公司</summary><p>这里单独扫描已关注的公司。地点、签证和职级在「求职偏好」中设置。</p><button id="preferences-source-open" type="button" class="secondary">设置求职偏好</button><button id="scan" type="button" class="secondary" hidden>扫描已配置的招聘板</button><ul id="settings"></ul></details></section><footer>只找岗和准备材料 · 不登录、不自动申请。</footer></main></body></html>

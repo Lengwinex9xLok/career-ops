@@ -1,0 +1,97 @@
+"""Search preferences concern postings, not personal application answers."""
+import re
+
+US = re.compile(r"\b(?:united states|usa|us|u\.s\.|new york|san francisco|boston|chicago|seattle|atlanta|denver|austin|houston|washington|durham|raleigh|dallas|phoenix|philadelphia|los angeles|san diego|pittsburgh|miami)\b|,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b", re.I)
+HARD_ELIGIBILITY = re.compile(r"\bactive\s+(?:(?:TS/SCI|top secret|secret|security)\s+)+(?:security\s+)?clearance\b|\b(?:must be|requires?|only)\s+(?:a\s+)?(?:U\.?\s*S\.?|United States)\s+citizen(?:ship)?\b|\b(?:U\.?\s*S\.?|United States)\s+citizenship\s+(?:is\s+)?required\b", re.I)
+
+MARKETS = {
+    "": "", "United States": US,
+    "Canada": re.compile(r"\b(?:Canada|Toronto|Vancouver|Montreal|Montréal|Ottawa|Calgary|Ontario|Quebec)\b", re.I),
+    "United Kingdom": re.compile(r"\b(?:United Kingdom|UK|London|Manchester|England|Scotland|Wales)\b", re.I),
+    "Germany": re.compile(r"\b(?:Germany|Deutschland|Berlin|Munich|München|Hamburg)\b", re.I),
+    "Singapore": re.compile(r"\bSingapore\b", re.I),
+}
+LEVELS = {"":"", "early":"early career new grad", "intern":"internship", "senior":"senior"}
+DEFAULT = dict(market="", locations=[], exclude_titles=[], sponsorship="any", level="", years=None,
+               work_mode="", employment="", hide_clearance=False)
+CHOICES = dict(market=MARKETS, level=LEVELS, sponsorship=("any","exclude_no","yes_only"),
+               work_mode=("","remote","hybrid","onsite"), employment=("","full","part","contract","intern"))
+
+def validate(value):
+    if not isinstance(value,dict) or set(value) != set(DEFAULT):
+        raise ValueError("请检查求职偏好字段。")
+    p = dict(value)
+    for key, choices in CHOICES.items():
+        if not isinstance(p[key],str) or p[key] not in choices:
+            raise ValueError("请选择列表中的筛选条件。")
+    if type(p["hide_clearance"]) is not bool or (p["years"] is not None and
+            (type(p["years"]) is not int or not 0 <= p["years"] <= 50)):
+        raise ValueError("请检查许可选项和经验年限。")
+    for key in ("locations","exclude_titles"):
+        terms=p[key]
+        if not isinstance(terms,list) or len(terms)>30 or any(not isinstance(t,str) or not 0<len(t.strip())<=64 for t in terms):
+            raise ValueError("地点或标题关键词最多 30 个，每个 1–64 字。")
+        p[key]=list(dict.fromkeys(t.strip() for t in terms))
+    return p
+
+NO_VISA = re.compile(r"\b(?:no|without|(?:will not|cannot|can.t|unable to|not able to|does not|do not|not eligible to)\s+(?:(?:provide|offer|support|receive)\s+)?)\s*(?:(?:employment|work|visa|immigration)\s+)?sponsor(?:ship)?\b|\b(?:visa|immigration|employment) sponsorship (?:is )?(?:unavailable|not (?:available|provided|offered|supported))\b|\bwithout (?:the need for |requiring )?(?:visa |immigration )?sponsorship\b",re.I)
+YES_VISA = re.compile(r"\b(?:offers?|provides?) (?:work |employment |immigration |visa )sponsorship\b|\b(?:visa|immigration|employment) sponsorship (?:is )?(?:available|provided|offered)\b",re.I)
+YEARS = re.compile(r"\b(\d{1,2})(?:\s*[-–—]\s*\d{1,2}|\+)?\s+years?\s+(?:of\s+)?(?:[\w+#-]+\s+){0,4}experience\b",re.I)
+INTERN = re.compile(r"\b(?:intern|internship|co-op|working student)\b",re.I)
+SENIOR = re.compile(r"\b(?:senior|sr|staff|principal|lead|director|head|manager|vice president|vp|chief|executive)\b",re.I)
+EMPLOYMENT = {"full":r"full[ _-]?time","part":r"part[ _-]?time","contract":r"contract(?:or)?|temporary","intern":INTERN.pattern}
+MODE = {"hybrid":r"\bhybrid\b","onsite":r"\bon[ -]?site\b|in[ -]office","remote":r"\bremote\b|work from home"}
+
+def visa_status(text):
+    answers=set()
+    for clause in re.split(r"(?<=[.!?;])\s+|\n",text):
+        if clause.rstrip().endswith("?") or re.search(r"\b(?:may|might|case.by.case|not guaranteed)\b",clause,re.I):
+            continue
+        if re.search(r"(?:event|marketing|commercial) sponsorship|sponsor (?:events|conferences)",clause,re.I):
+            continue
+        if (NO_VISA.search(clause) or re.search(r"\b(?:not|never)\s+(?:currently\s+|able to\s+|available to\s+)*(?:offer|provide|support)\s+(?:visa |employment |immigration )?sponsorship\b",clause,re.I)):
+            answers.add("no")
+        elif YES_VISA.search(clause): answers.add("yes")
+    return next(iter(answers)) if len(answers)==1 else "unknown"
+
+def minimum_years(text):
+    minimum=0
+    preferred_section=False
+    for line in text.splitlines():
+        if re.match(r"\s*(?:preferred|desired) qualifications\b",line,re.I): preferred_section=True
+        elif re.match(r"\s*(?:minimum|required|basic) qualifications\b",line,re.I): preferred_section=False
+        for clause in re.split(r"[.;]",line):
+            if preferred_section or re.search(r"\b(?:preferred|desired|optional|nice to have|up to)\b",clause,re.I): continue
+            minimum=max([minimum]+[int(y) for y in YEARS.findall(clause)])
+    return minimum
+
+def reason(job, p):
+    title=job.get("title","")
+    loc=job.get("location","") or ""
+    jd=job.get("description","") or ""
+    market=p["market"]
+    if market and not MARKETS[market].search(loc): return "location"
+    if p["locations"] and not any(re.search(r"(?<!\w)"+re.escape(t)+r"(?!\w)",loc,re.I) for t in p["locations"]): return "location"
+    if any(re.search(r"(?<!\w)"+re.escape(t)+r"(?!\w)",title,re.I) for t in p["exclude_titles"]): return "title_or_scope"
+    level=p["level"]
+    if ((level=="early" and (INTERN.search(title) or SENIOR.search(title))) or
+        (level=="intern" and not INTERN.search(title)) or (level=="senior" and not SENIOR.search(title))): return "title_or_scope"
+    visa=visa_status(jd)
+    if (p["sponsorship"]=="exclude_no" and visa=="no") or (p["sponsorship"]=="yes_only" and visa!="yes"): return "sponsorship"
+    if p["hide_clearance"] and HARD_ELIGIBILITY.search(jd): return "clearance_or_citizenship"
+    if p["years"] is not None and minimum_years(jd)>p["years"]: return "experience"
+    kind=p["employment"]
+    employment=job.get("employment") or ""
+    if isinstance(employment,list): employment=" ".join(map(str,employment))
+    employment+=" "+" ".join(re.findall(r"(?:employment type|job type|schedule)\s*:\s*(full[ -]?time|part[ -]?time|internship|contract|temporary)",jd,re.I))
+    if kind and not re.search(EMPLOYMENT[kind],employment+" "+title,re.I): return "employment"
+    mode=p["work_mode"]
+    if mode:
+        place=loc+" "+str(job.get("workplace") or "")+" "+title
+        place+=" "+" ".join(re.findall(r"(?:this (?:role|position|job) is|work(?:place)? (?:mode|type|arrangement)\s*:)\s+(?:100% |fully )?(remote|hybrid|on[ -]?site|in[ -]office)\b",jd,re.I))
+        if mode=="remote" and re.search(r"\bhybrid\b|\bnot remote\b",place,re.I): return "work_mode"
+        if not re.search(MODE[mode],place,re.I): return "work_mode"
+    return ""
+
+def query_context(p):
+    return " ".join(t for t in (LEVELS[p["level"]],p["market"]) if t)

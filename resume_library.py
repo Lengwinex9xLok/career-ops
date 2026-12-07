@@ -18,15 +18,38 @@ def stored():
     return career.read_json(path(), {})
 
 def public(row):
-    result = {k:row[k] for k in ("name","kind","size","imported","text","confirmed","confirmed_text") if k in row}
+    result = {k:row[k] for k in ("name","kind","size","imported","text","confirmed","confirmed_text","focus_lines") if k in row}
     if row.get("confirmed_text") or row.get("text"):
         import resume_search
+        value = resume_search.direction_evidence(row)
+        choices = resume_search.direction_choices(value)
         result["direction_evidence"] = [
             dict(role=t["aliases"][0],keywords=t["public_terms"],adjacent=bool(t.get("adjacent")))
-            for t in resume_search.tracks(resume_search.evidence(row))[:8]
+            for t in choices if t["evidence"]
         ]
         result["search_directions"] = [d["role"] for d in result["direction_evidence"]]
+        if row.get("confirmed"):
+            preferences = career.search_preferences()
+            result["search_market"] = preferences["market"]
+            result["role_options"] = [
+                dict(id=t["key"], role=t["aliases"][0], keywords=t["public_terms"],
+                     lines=t["evidence"], adjacent=bool(t.get("adjacent")), queries=resume_search.direction_queries(t,preferences))
+                for t in choices
+            ]
+    if row:
+        import resume_search
+        result["revision"] = resume_search.revision(row)
     return result
+
+def delete(body):
+    import resume_search
+    row = stored()
+    if row and body.get("revision") != resume_search.revision(row):
+        raise ValueError("简历已更新，请刷新后再删除。")
+    for file in (career.OUT / "resume_discovery.json", path()):
+        file.with_suffix(".json.tmp").unlink(missing_ok=True)
+        file.unlink(missing_ok=True)
+    return {}
 
 def extract(kind, raw):
     if kind == "pdf":
@@ -87,7 +110,22 @@ def confirm(body):
         raise ValueError("简历已更新，请刷新后核对。")
     if not isinstance(selected,str) or not selected.strip() or len(selected)>MAX_TEXT:
         raise ValueError("请填写要保留的经历，最多 24,000 字符。")
+    if selected.strip()!=row.get("confirmed_text"):
+        row.pop("focus_lines",None)
     row.update(confirmed=True,confirmed_text=selected.strip())
+    career.save(path(),row)
+    return public(row)
+
+def focus(body):
+    import resume_search
+    row=stored()
+    if not row.get("confirmed") or body.get("revision")!=resume_search.revision(row):
+        raise ValueError("请先确认最新简历正文。")
+    lines=body.get("lines")
+    source=row["confirmed_text"].splitlines()
+    if not isinstance(lines,list) or any(type(n) is not int or not 1<=n<=len(source) or not source[n-1].strip() for n in lines):
+        raise ValueError("请在已确认的正文中选择经历。")
+    row["focus_lines"]=sorted(set(lines))
     career.save(path(),row)
     return public(row)
 

@@ -1,5 +1,6 @@
 """Profile-led discovery. Search titles/skills publicly; keep profile and matching local."""
 import argparse, datetime as dt, json, os, re
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -21,9 +22,20 @@ CLOSED = re.compile(r"no longer (?:accepting|posted|available)|position (?:has b
 YEARS = re.compile(r"\b(?:(?:at least|minimum(?: of)?)\s+)?(\d{1,2})(?:\s*[-–—]\s*\d{1,2}|\+)?\s+years?\s+(?:of\s+)?(?:(?:relevant|overall|professional|related|full.time|work)\s+)*experience\b", re.I)
 GENERIC = re.compile(r"\b(?:software engineer|quantitative trader|quant trader)\b", re.I)
 
+@lru_cache(maxsize=512)
+def signal_pattern(phrase):
+    # These legacy vocabulary entries intentionally include word stems.
+    stems = {"model validat", "model verific", "calibrat", "stress test", "cash flow model"}
+    suffix = r"\w*" if phrase in stems else r"(?:s|es)?"
+    if phrase.endswith("engineer"):
+        suffix = r"(?:s|ing)?"
+    elif phrase in {"react", "sql", "aws", "dsp"}:
+        suffix = ""
+    return re.compile(r"\b" + re.escape(norm(phrase)) + suffix + r"\b")
+
 def signals(value, phrases):
     value = norm(value)
-    return [p for p in phrases if norm(p) in value]
+    return [p for p in phrases if signal_pattern(p).search(value)]
 
 def plan(profile, jd=""):
     items = []

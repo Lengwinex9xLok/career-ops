@@ -25,6 +25,115 @@ def docx(lines):
     return base64.b64encode(stream.getvalue()).decode()
 
 class SearchFlow(unittest.TestCase):
+    def test_specialist_role_options_from_experience(self):
+        samples = [
+            ("Built React components in TypeScript and improved keyboard accessibility.", {"frontend"}),
+            ("Implemented real-time audio filters in C++ and reduced DSP latency.", {"audio-software", "signal-processing"}),
+            ("Used SQL to measure retention by cohort and presented weekly revenue trends.", {"analytics"}),
+        ]
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(career, ROOT=Path(folder),
+                DATA=Path(folder)/"data", OUT=Path(folder)/"out"):
+            for experience, expected in samples:
+                with self.subTest(experience=experience):
+                    row = dict(confirmed=True, confirmed_text="Experience\n" + experience)
+                    options = rs.resume_library.public(row)["role_options"]
+                    recommended = {r["id"] for r in options if r["lines"] == ["2"] and r["queries"]}
+                    self.assertTrue(expected <= recommended, recommended)
+            for unrelated in ("Coordinated shipments and reacted quickly to delivery delays.",
+                              "Processed audio invoices in SQL.", "Managed DSP advertising campaigns."):
+                with self.subTest(unrelated=unrelated):
+                    self.assertFalse(rs.tracks(unrelated))
+            self.assertTrue(rs.tracks("Calibrated forecasting models."))
+            self.assertIn("software", {r["key"] for r in rs.tracks("Led software engineering projects.")})
+            items = rs.tracks(samples[1][0])
+            job = dict(id="1", company="Fiction", title="Software Engineer", location="Boston",
+                       description="Design audio filters for embedded devices.")
+            audio = [r for r in items if r["key"] == "audio-software"]
+            self.assertIsNotNone(rs.matched(job, audio, samples[1][0], {}, [], direction="audio-software"))
+            self.assertIsNone(rs.matched(dict(job, description="Work on payment services."), audio,
+                                         samples[1][0], {}, [], direction="audio-software"))
+
+    def test_workday_shares_ten_checks_across_employers(self):
+        row = dict(confirmed=True, confirmed_text="Built backend services in Python.")
+        leads = [rs.identity(f"https://{tenant}.wd5.myworkdayjobs.com/Careers/job/Boston/Backend_R-{n}")
+                 for tenant, values in (("one", range(1001,1012)), ("two", [2001])) for n in values]
+        leads.insert(1, rs.identity(leads[0][2].replace("/Careers/", "/en-US/Careers/")))
+        def read(parsed):
+            host, _, req = parsed
+            return dict(id=req, company=host, title="Backend Engineer", description="Build backend services.",
+                        url=rs.workday.canonical(parsed), ats="workday", board_token=host, location="Boston")
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(career, ROOT=Path(folder),
+                DATA=Path(folder)/"data", OUT=Path(folder)/"out"), patch.object(rs.resume_library,"stored",return_value=row):
+            rs.run(row, key="fixture", finder=lambda q,k: leads, workday_loader=read, direction="backend")
+            jobs, state = rs.dashboard()
+            self.assertEqual({j["id"] for j in jobs}, {"R-2001", *(f"R-{n}" for n in range(1001,1010))})
+            self.assertEqual(state["diagnostics"]["workday_unchecked"], 2)
+            self.assertEqual(state["diagnostics"]["workday_duplicates"], 1)
+            self.assertEqual(state["diagnostics"]["workday_unavailable"], 0)
+            no_ids = [rs.identity("https://one.wd5.myworkdayjobs.com/Careers/job/Boston/"+slug)
+                      for slug in ("Backend-Platform", "Backend-Storage")]
+            with patch.object(rs.workday, "read", return_value=None) as read_no_id:
+                rs.run(row, key="fixture", finder=lambda q,k: no_ids, workday_loader=read_no_id, direction="backend")
+                self.assertCountEqual([call.args[0] for call in read_no_id.call_args_list],
+                                      [rs.workday.parse_url(lead[2]) for lead in no_ids])
+
+    def test_local_plan_and_selected_evidence_are_independent(self):
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(career,ROOT=Path(folder),
+                DATA=Path(folder)/"data",OUT=Path(folder)/"out"):
+            imported=rs.resume_library.import_doc(dict(name="fixture.docx",content=docx([
+                "Built backend services.", "Ran usability testing in Figma."])))
+            library=rs.resume_library
+            row=library.confirm(dict(revision=imported["imported"],text=imported["text"]))
+            original=library.original()
+            focused=library.focus(dict(revision=row["revision"],lines=[2]))
+            suggested={r["id"]:r for r in focused["role_options"] if r["lines"]}
+            self.assertNotIn("backend",suggested)
+            self.assertEqual(suggested["design"]["lines"],["2"])
+            career.save(career.DATA/"workbench_plan.json",dict(stage="private-stage",title="Audio DSP Engineer"))
+            options=library.public(library.stored())["role_options"]
+            target=next(r for r in options if r["id"]=="my-target")
+            self.assertTrue(all("Audio DSP Engineer" in q and "private-stage" not in q for q in target["queries"]))
+            self.assertEqual(original,library.original())
+            self.assertEqual(library.stored()["confirmed_text"],imported["text"])
+            replacement=library.confirm(dict(revision=row["imported"],text="Different confirmed text."))
+            self.assertFalse(replacement.get("focus_lines"))
+
+    def test_backend_direction_uses_preview_and_matches_duties(self):
+        text = "Experience\n- Built backend services in Python with PostgreSQL.\n- Evaluated agentic AI."
+        row = dict(confirmed=True, confirmed_text=text)
+        early = dict(career.prefs.DEFAULT, level="early")
+        with patch.object(career,"search_preferences",return_value=early):
+            options = {r["id"]: r for r in rs.resume_library.public(row)["role_options"]}
+        backend = options["backend"]
+        self.assertEqual(backend["lines"], ["2"])
+        self.assertTrue(options["database"]["lines"])
+        self.assertTrue(options["ai-evaluation"]["lines"])
+        self.assertFalse(options["design"]["lines"])
+        queries = []
+        def finder(query, key):
+            queries.append(query)
+            return [("greenhouse","fiction",str(i)) for i in range(1,5)]
+        def loader(atlas, token):
+            jobs = [
+                ("Software Engineer I", "Build backend services.\nRequired qualifications:\n- Familiarity with Python"),
+                ("Software Engineer, New Grad", "Build mobile UI components in Swift."),
+                ("Backend Engineer", "Work with our delivery team."),
+                ("Senior Software Engineer", "Build backend services in Python."),
+            ]
+            return "Fiction", [dict(id=i,title=title,content=jd,location={"name":"Boston, MA"},
+                absolute_url=f"https://job-boards.greenhouse.io/fiction/jobs/{i}") for i,(title,jd) in enumerate(jobs,1)]
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(career,ROOT=Path(folder),
+                DATA=Path(folder)/"data",OUT=Path(folder)/"out"), patch.object(rs.resume_library,"stored",return_value=row):
+            career.save(career.DATA/"search_preferences.json",early)
+            rs.run(row,key="fixture",finder=finder,loader=loader,direction="backend")
+            jobs,state=rs.dashboard()
+            self.assertCountEqual(queries,backend["queries"])
+            self.assertTrue(all("backend" in q or "back-end" in q for q in queries))
+            self.assertEqual([j["id"] for j in jobs],["1","3"])
+            self.assertGreater(jobs[0]["direct_requirements"],0)
+            self.assertEqual(state["direction"],"backend")
+            self.assertTrue(jobs[1]["title_only_match"])
+
     def test_end_to_end(self):
         with tempfile.TemporaryDirectory() as d, patch.multiple(career,DATA=Path(d)/"data",OUT=Path(d)/"out"), patch.dict(rs.os.environ,{"TAVILY_API_KEY":"test-not-real"}):
             applied=career.DATA/"submitted.json"
@@ -58,28 +167,50 @@ class SearchFlow(unittest.TestCase):
                     rows.append(dict(id=id_,title=title,location={"name":loc},content=desc,
                         absolute_url=f"https://job-boards.greenhouse.io/new-insurer/jobs/{id_}"))
                 return "New Insurer",rows
-            def execute(row): return original(row,finder=find,loader=load)
+            def execute(row,direction): return original(row,finder=find,loader=load,direction=direction)
             original=rs.run
             try:
+                p=post("/api/preferences",{})
+                post("/api/preferences",{"preferences":dict(p,level="early",market="United States")})
                 row=post("/api/my-resume/import",{"name":"source.docx","content":docx(["SecretName, me@example.test","Actuarial reserving, IBNR, and loss ratio using Python and SQL"])})
                 self.assertFalse(row["confirmed"])
                 with self.assertRaises(HTTPError) as ctx: post("/api/discover",{},False)
                 self.assertEqual(ctx.exception.code,403)
+                with patch.object(rs,"run") as outbound:
+                    with self.assertRaises(HTTPError) as ctx: post("/api/discover",{"revision":row["revision"]})
+                    self.assertEqual(ctx.exception.code,409)
+                    confirmed = post("/api/my-resume/confirm",{"text":row["text"],"revision":row["imported"]})
+                    permit = {"revision":confirmed["revision"],"direction":"actuarial"}
+                    option = next(t for t in confirmed["role_options"] if t["id"]=="actuarial")
+                    self.assertTrue(option["lines"])
+                    self.assertTrue(option["queries"])
+                    with self.assertRaises(HTTPError) as ctx: post("/api/discover",{"revision":"outdated"})
+                    self.assertEqual(ctx.exception.code,409)
+                    outbound.assert_not_called()
                 with patch.object(rs,"run",side_effect=execute):
-                    result=post("/api/discover",{})
+                    result=post("/api/discover",permit)
                     new=[j for j in result["jobs"] if j.get("source")=="resume-discovery"]
                     self.assertEqual([(x["company"],x["id"]) for x in new],[("New Insurer","10")])
                     self.assertEqual(result["discovery"]["new_companies"],1)
                     self.assertEqual(result["discovery"]["added"],1)
-                    result=post("/api/discover",{})
+                    result=post("/api/discover",permit)
                     self.assertEqual(result["discovery"]["added"],0)
+                with self.assertRaises(HTTPError):
+                    post("/api/discover",dict(permit,direction="unlisted private phrase"))
                 with patch.dict(rs.os.environ,{"TAVILY_API_KEY":""}):
-                    result=post("/api/discover",{})
+                    result=post("/api/discover",permit)
                     self.assertEqual(result["discovery"]["status"],"missing_key")
                     self.assertEqual(result["jobs"][0]["id"],"10")
-                post("/api/my-resume/import",{"name":"replacement.docx","content":docx(["React and TypeScript frontend"])})
+                    other=post("/api/discover",dict(permit,direction="backend"))
+                    self.assertEqual(other["discovery"]["direction"],"backend")
+                    self.assertFalse(any(j.get("source")=="resume-discovery" for j in other["jobs"]))
+                replacement = post("/api/my-resume/import",{"name":"replacement.docx","content":docx(["React and TypeScript frontend"])})
                 with urlopen(root+"/api/jobs") as r: result=json.load(r)
                 self.assertFalse(any(x.get("source")=="resume-discovery" for x in result["jobs"]))
+                with self.assertRaises(HTTPError): post("/api/my-resume/delete",permit)
+                self.assertEqual(post("/api/my-resume/delete",{"revision":replacement["revision"]}),{})
+                self.assertFalse((career.DATA/"my_resume.json").exists())
+                self.assertFalse((career.OUT/"resume_discovery.json").exists())
                 self.assertEqual(applied.read_bytes(),before)
             finally:
                 server.shutdown(); server.server_close(); thread.join()

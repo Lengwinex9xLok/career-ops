@@ -1,9 +1,13 @@
 """Loopback-only Career Ops dashboard (Python 3.11+, optional PDF export)."""
 import argparse
+import hashlib
+import http.client
 import json
 import re
 import secrets
+import socket
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -11,9 +15,15 @@ import career
 import forms_preview
 import review_packet
 import resume_export
+import resume_evidence
 
 ROOT = career.ROOT
+MAX_POST_BYTES = 8192
 EXAMPLES = [
+    dict(id="sample-evidence", company="Example Ops", title="Forecasting Analyst",
+         location="Example role · not an opening", lane="Other", url="",
+         description="Required qualifications:\n- Familiarity with Python\n- Supply chain demand forecasting with Python\n- Python experience in production\nPreferred qualifications:\n- Excel",
+         flags=[]),
     dict(id="sample-risk", company="Example Re", title="Catastrophe Risk Analyst",
          location="Example role · not an opening", lane="Insurance risk", url="",
          description="Analyze geographic risk exposure and validate statistical models. Document assumptions and present model limitations. Python and SQL preferred.", flags=[]),
@@ -21,6 +31,31 @@ EXAMPLES = [
          location="Example role · not an opening", lane="Applied AI", url="",
          description="Evaluate retrieval and reranking, analyze false positives and false negatives, and document tradeoffs in quality, latency, and cost.", flags=[]),
 ]
+def year_examples():
+    python = "3 years of Python experience."
+    sql = "2 years of SQL experience."
+    excel = "1 year of Excel experience."
+    either = "Internships do not count toward either requirement."
+    cases = [
+        ("named-python", "Named Python", [python, sql, "Our office is in Fiction City."],
+         "Internships do not count toward the Python experience requirement."),
+        ("paired-either", "Paired either", [python, sql], either),
+        ("unspecified-pair", "Unspecified pair", [python, sql], "Internships do not count."),
+        ("three-with-either", "Three with either", [python, sql, excel], either),
+    ]
+    jobs = []
+    for slug, title, requirements, quote in cases:
+        # Both sections contain the same quote so its exact occurrence can be checked.
+        description = "\n".join(["Preferred qualifications:", quote,
+                                 "Required qualifications:", *requirements, "", quote])
+        jobs.append(dict(id="sample-years-" + slug, company="Example Ops", title=title,
+                         location="虚构年限案例", lane="Other", url="", description=description, flags=[]))
+    return jobs
+
+
+EVIDENCE_EXAMPLES = [EXAMPLES[0], *year_examples(), *EXAMPLES[1:]]
+SAMPLE_RESUME = ("Projects\n- Forecasted customer support tickets using Python and time series.\n"
+                 "- Used Python and SQL during a fictional internship.\nSkills: Python")
 LOCK = threading.RLock()
 TOKEN = secrets.token_urlsafe(24)
 PROFILE = career.DATA/"profile.json"
@@ -52,6 +87,7 @@ def batch():
 
 def settings():
     rules=career.load_rules()
+    rules.pop("preferences",None)
     return {"boards":career.read_json(ROOT/"boards.json",[]),"rules":rules}
 
 def review_item(job):
@@ -141,10 +177,9 @@ def listing():
             item["also_discovered"]=True
         else:
             fresh.append(job)
-    value=resume_search.evidence(resume_library.stored())
-    jobs=[dict(j,resume_match=resume_search.match_details(j,value)) for j in fresh+jobs]
+    jobs=fresh+jobs
     scan=career.read_json(career.OUT/"last_scan.json",{})
-    has_data=bool(jobs or (career.OUT/"queue.json").is_file())
+    has_data=bool(jobs or (career.OUT/"queue.json").is_file() or discovery.get("status","not_run")!="not_run")
     return dict(jobs=jobs if has_data else EXAMPLES,sample=not has_data,scan=scan,discovery=discovery,curatedHeld=held,
                 history=len(career.read_json(career.DATA/"submitted.json",[])))
 
@@ -177,6 +212,33 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
     def local_host(self):
         return self.headers.get("Host") in {f"127.0.0.1:{self.server.server_port}",f"localhost:{self.server.server_port}"}
+
+    def discard_evidence_body(self):
+        # A late request body can reset the connection after the 403 is sent on Windows.
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or "Transfer-Encoding" in self.headers:
+            return
+        size = lengths[0].strip().lstrip("0")
+        if not re.fullmatch(r"[0-9]{1,4}", size) or int(size) > MAX_POST_BYTES:
+            return
+        remaining = int(size)
+        deadline = time.monotonic() + 0.5
+        previous_timeout = self.connection.gettimeout()
+        try:
+            while remaining:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    break
+                self.connection.settimeout(timeout)
+                chunk = self.rfile.read1(remaining)
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+        finally:
+            self.connection.settimeout(previous_timeout)
+
     def do_GET(self):
         if not self.local_host():
             return self.respond(403,{"error":"Local only"})
@@ -185,8 +247,13 @@ class Handler(BaseHTTPRequestHandler):
         if path in routes:
             name,mime=routes[path]
             return self.respond(200,(ROOT/"web"/name).read_bytes(),mime)
+        if isinstance(self.server, EvidenceDemoServer) and path == self.server.version_route:
+            return self.respond(200, self.server.version)
         if path=="/api/jobs":
             try:
+                if getattr(self.server, "evidence_demo", False):
+                    return self.respond(200, dict(jobs=EVIDENCE_EXAMPLES, sample=True, evidenceDemo=True,
+                                                  history=0, scan={}, token=TOKEN))
                 with LOCK:
                     data=listing()
                 data["token"]=TOKEN
@@ -194,6 +261,8 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError, TypeError, re.error):
                 return self.respond(400,{"error":"无法载入岗位，请检查本地配置文件。"})
         if path in {"/api/settings","/api/batch"}:
+            if getattr(self.server, "evidence_demo", False):
+                return self.respond(404, {"error":"此入口仅展示虚构案例。"})
             try:
                 with LOCK:
                     data=settings() if path=="/api/settings" else batch()
@@ -203,17 +272,37 @@ class Handler(BaseHTTPRequestHandler):
         return self.respond(404,{"error":"Not found"})
     def do_POST(self):
         expected=f"http://{self.headers.get('Host')}"
-        if (not self.local_host() or self.headers.get("Origin")!=expected or not
-            secrets.compare_digest(self.headers.get("X-Career-Token",""),TOKEN)):
+        local_origin = self.local_host() and self.headers.get("Origin") == expected
+        if not local_origin or not secrets.compare_digest(self.headers.get("X-Career-Token",""),TOKEN):
+            if local_origin and self.path == "/api/job-evidence":
+                self.discard_evidence_body()
             return self.respond(403,{"error":"请从本地看板操作。"})
         try:
             size=int(self.headers.get("Content-Length","0"))
-            max_size = (7*1024*1024 if self.path=="/api/my-resume/import" else (150000 if self.path=="/api/my-resume/confirm" else 8192))
+            max_size = (7*1024*1024 if self.path=="/api/my-resume/import" else (150000 if self.path=="/api/my-resume/confirm" else MAX_POST_BYTES))
             if not 2<=size<=max_size or self.headers.get_content_type()!="application/json":
                 raise ValueError("Invalid request")
             body=json.loads(self.rfile.read(size))
             if not isinstance(body,dict):
                 raise ValueError("Invalid request")
+            if getattr(self.server, "evidence_demo", False) and (
+                    self.path != "/api/job-evidence" or body.get("sample") is not True):
+                return self.respond(403, {"error":"此入口仅展示虚构案例。"})
+            if self.path=="/api/workbench-plan":
+                with LOCK:
+                    if body:
+                        stage,title=body.get("stage"),body.get("title")
+                        if not isinstance(stage,str) or len(stage)>120 or not isinstance(title,str) or len(title)>80 or (
+                            title.strip() and not re.fullmatch(r"[\w .+#/&()\-]+",title.strip())):
+                            raise ValueError("请填写简短的求职阶段和职位名称。")
+                        career.save(career.DATA/"workbench_plan.json",dict(stage=stage.strip(),title=title.strip()))
+                    return self.respond(200,resume_search.workbench_plan())
+            if self.path=="/api/preferences":
+                with LOCK:
+                    if "preferences" in body:
+                        preferences=career.prefs.validate(body["preferences"])
+                        career.save(career.DATA/"search_preferences.json",preferences)
+                    return self.respond(200,career.search_preferences())
             if self.path.startswith("/api/my-resume"):
                 with LOCK:
                     if self.path=="/api/my-resume":
@@ -222,6 +311,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(200,resume_library.import_doc(body))
                     if self.path=="/api/my-resume/confirm":
                         return self.respond(200,resume_library.confirm(body))
+                    if self.path=="/api/my-resume/focus":
+                        return self.respond(200,resume_library.focus(body))
+                    if self.path=="/api/my-resume/delete":
+                        return self.respond(200,resume_library.delete(body))
                     if self.path=="/api/my-resume/original":
                         raw,mime,name=resume_library.original()
                         return self.respond(200,raw,mime,name)
@@ -229,7 +322,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not LOCK.acquire(blocking=False):
                     return self.respond(409,{"error":"已有扫描或简历操作在运行，请稍后重试。"})
                 try:
-                    resume_search.run(resume_library.stored())
+                    row = resume_library.stored()
+                    if not row.get("confirmed") or body.get("revision") != resume_search.revision(row):
+                        return self.respond(409,{"error":"请先确认当前简历并查看本次搜索词。"})
+                    direction = body.get("direction")
+                    if not isinstance(direction, str) or not direction:
+                        raise ValueError("请先选择一个职位方向。")
+                    resume_search.run(row,direction=direction)
                     return self.respond(200,listing())
                 finally:
                     LOCK.release()
@@ -254,6 +353,18 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     LOCK.release()
                 return self.respond(200,result)
+            if self.path=="/api/job-evidence":
+                with LOCK:
+                    if body.get("sample") is True:
+                        job=next((row for row in EVIDENCE_EXAMPLES
+                                  if row["id"]==body.get("id") and row["company"]==body.get("company")),None)
+                        if job is None:
+                            raise ValueError("Example job not found")
+                        saved={"confirmed":True, "confirmed_text":SAMPLE_RESUME}
+                    else:
+                        job=select(body)
+                        saved=resume_library.stored()
+                return self.respond(200,resume_evidence.compare(job.get("description"),saved,job.get("company","")))
             if self.path=="/api/form-preview":
                 with LOCK:
                     j=select(body)
@@ -304,15 +415,97 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return self.respond(502,{"error":"无法读取本地文件或刷新队列，请重试。"})
 
+# Include local modules initialized on cold start as well as the assets served by the demo.
+EVIDENCE_DEMO_FILES = (
+    "demo.py", "resume_evidence.py", "career.py",
+    "forms_preview.py", "job_preferences.py", "profile_discovery.py", "public_postings.py", "resume_export.py", "resume_library.py",
+    "resume_search.py", "review_packet.py", "workday_public.py",
+    "web/index.html", "web/app.js", "web/style.css",
+)
+
+
+def evidence_demo_version():
+    digest = hashlib.sha256()
+    for name in EVIDENCE_DEMO_FILES:
+        digest.update(hashlib.sha256((ROOT / name).read_bytes()).digest())
+    return "career-ops-evidence-" + digest.hexdigest()
+
+
+class EvidenceDemoServer(ThreadingHTTPServer):
+    evidence_demo = True
+    version_route = "/api/evidence-demo"
+    allow_reuse_address = False
+
+    def __init__(self, address, handler, *, version=None):
+        # Keep the version of this process even if the checkout changes while it runs.
+        self.version = version if version is not None else evidence_demo_version()
+        super().__init__(address, handler)
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+class WorkbenchServer(EvidenceDemoServer):
+    evidence_demo = False
+    version_route = "/api/workbench-version"
+
+def workbench_version():
+    # Two checkouts at the same revision can have different local data.
+    identity = str(ROOT.resolve()) + "\n" + evidence_demo_version()
+    return "career-ops-workbench-" + hashlib.sha256(identity.encode()).hexdigest()
+
+def running_evidence_demo(port, version, route="/api/evidence-demo"):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.45)
+    try:
+        conn.request("GET", route)
+        response = conn.getresponse()
+        return response.status == 200 and response.read(128) == json.dumps(version).encode()
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def acquire_evidence_demo(port):
+    return acquire_server((port, port+1), EvidenceDemoServer, evidence_demo_version())
+
+def acquire_workbench(port):
+    ports = [port, *(p for p in range(port+1,min(port+9,65536)) if p not in (8767,8768))]
+    return acquire_server(ports, WorkbenchServer, workbench_version())
+
+def acquire_server(ports, server_type, version):
+    for candidate in ports:
+        if running_evidence_demo(candidate, version, server_type.version_route):
+            return candidate, None
+    for candidate in ports:
+        try:
+            server = server_type(("127.0.0.1", candidate), Handler, version=version)
+            return server.server_port, server
+        except OSError:
+            # Another launcher may have claimed the port since the first probe.
+            if running_evidence_demo(candidate, version, server_type.version_route):
+                return candidate, None
+    raise OSError(f"Local ports {list(ports)} are busy. Choose another --port.")
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--port",type=int,default=8765)
     p.add_argument("--open",action="store_true")
+    p.add_argument("--evidence-demo",action="store_true",help="Show the built-in fictional evidence cases")
     args=p.parse_args()
     try:
-        server=ThreadingHTTPServer(("127.0.0.1",args.port),Handler)
-    except OSError:
-        p.exit(1,"Port unavailable. Try: python demo.py --port 8766 --open\n")
+        port, server = (acquire_evidence_demo if args.evidence_demo else acquire_workbench)(args.port)
+    except OSError as exc:
+        p.exit(1, f"{exc}\n")
+    if server is None:
+        url = f"http://127.0.0.1:{port}"
+        print(f"Career Ops already running: {url}", flush=True)
+        if args.open:
+            webbrowser.open(url)
+        return
     url=f"http://127.0.0.1:{server.server_port}"
     print(f"Career Ops: {url}  (Ctrl+C to stop)",flush=True)
     if args.open: webbrowser.open(url)

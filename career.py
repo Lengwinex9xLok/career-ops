@@ -2,6 +2,7 @@
 import argparse, concurrent.futures, datetime as dt, html, json, re, sys, unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
+import job_preferences as prefs
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit, urlunsplit
 
@@ -30,6 +31,15 @@ def norm(s):
     return ' '.join(re.findall(r'\w+', unicodedata.normalize('NFKC', s).casefold()))
 def clean(s):
     return html.unescape(re.sub(r'<[^>]*>', ' ', html.unescape(s or ''))).strip()
+def search_preferences(rules=None):
+    saved = read_json(DATA/'search_preferences.json', None)
+    if saved is not None:
+        return prefs.validate(saved)
+    rules = read_json(ROOT/'rules.json', {}) if rules is None else rules
+    return prefs.validate(dict(prefs.DEFAULT, locations=rules.get('location_include', []),
+        exclude_titles=rules.get('exclude_title', []),
+        sponsorship='exclude_no' if rules.get('hide_possible_no_sponsorship') else 'any'))
+
 def load_rules():
     data=read_json(ROOT/'rules.json',{})
     if not isinstance(data,dict): raise ValueError('rules.json must be an object')
@@ -45,6 +55,7 @@ def load_rules():
             raise ValueError(f'{key} must be a list of non-empty keywords')
     if not isinstance(data.get('hide_possible_no_sponsorship',True),bool):
         raise ValueError('hide_possible_no_sponsorship must be true or false')
+    data['preferences']=search_preferences(data)
     return data
 def match_title(title,rules):
     for lane, rule in rules['lanes'].items():
@@ -74,17 +85,19 @@ def read_board(b, rules=None):
         ash=b['ats']=='ashby'
         title=j.get('title') or ''
         loc=(j.get('location') or '') if ash else (j.get('location') or {}).get('name','')
-        if ash and (not j.get('isListed',True) or j.get('employmentType') not in ('FullTime',None)):
+        if ash and not j.get('isListed',True):
             continue
-        if not in_scope(title,loc,rules): continue
         lane,matched=match_title(title,rules)
         url=j.get('jobUrl') if ash else j.get('absolute_url')
         if not lane or not url:
             continue
         desc=(j.get('descriptionPlain') or clean(j.get('descriptionHtml'))) if ash else clean(j.get('content'))
         key=url.rstrip('/').split('/')[-1].split('?')[0] if ash else str(j['id'])
-        got.append(dict(company=b['company'],title=title,location=loc,url=url,id=key,lane=lane,
-                        matched=matched,published=j.get('publishedAt') or j.get('updated_at') or '',description=desc))
+        record=dict(company=b['company'],title=title,location=loc,url=url,id=key,lane=lane,
+                    matched=matched,published=j.get('publishedAt') or j.get('updated_at') or '',description=desc,
+                    employment=j.get('employmentType') or '',workplace=j.get('workplaceType') or ('Remote' if j.get('isRemote') else ''))
+        if not prefs.reason(record,rules.get('preferences',prefs.DEFAULT)):
+            got.append(record)
     return got
 def duplicate(job, history):
     for row in history:
@@ -99,7 +112,7 @@ def duplicate(job, history):
 def flags(job):
     s=job['description']
     f=[]
-    if re.search(r'(?:will not|cannot|unable to|does not|do not|no)\s+(?:now or in the future\s+)?(?:provide\s+|offer\s+)?(?:employment |visa |immigration )?sponsor',s,re.I):
+    if prefs.visa_status(s)=="no":
         f.append('possible no sponsorship; read exact clause')
     if re.search(r'(?:\b[3-9]\s*\+\s*years?\b|\b(?:at least|minimum of)\s+[3-9]\s+years?\b)',s,re.I):
         f.append('possible 3+ years requirement; verify')
@@ -127,7 +140,7 @@ def scan():
                 job['flags']=flags(job)
                 jobs.append(job)
     jobs.sort(key=lambda j:(('graduate/program title' in j['flags']),j['published']),reverse=True)
-    queue=[j for j in jobs if not j['duplicate'] and not (rules.get('hide_possible_no_sponsorship',True) and any(x.startswith('possible no sponsorship') for x in j['flags']))]
+    queue=[j for j in jobs if not j['duplicate']]
     stamp=dt.datetime.now().astimezone().isoformat(timespec='seconds')
     save(OUT/'queue.json',queue)
     save(OUT/'last_scan.json',{'time':stamp,'errors':errors,'matches':len(jobs),'excluded':[j for j in jobs if j not in queue]})
@@ -174,7 +187,7 @@ def import_jobs(file):
 def dashboard_jobs():
     history=read_json(DATA/'submitted.json',[])
     rules=load_rules()
-    merged={job_key(j):j for j in read_json(OUT/'queue.json',[]) if not duplicate(j,history)}
+    merged={job_key(j):j for j in read_json(OUT/'queue.json',[]) if not duplicate(j,history) and not prefs.reason(j,rules['preferences'])}
     held=0
     for saved in read_json(DATA/'curated_jobs.json',[]):
         j=dict(saved)
@@ -183,7 +196,7 @@ def dashboard_jobs():
         if duplicate(j,history):
             held+=1; continue
         j['flags']=flags(j)
-        if rules.get('hide_possible_no_sponsorship',True) and any(f.startswith('possible no sponsorship') for f in j['flags']):
+        if prefs.reason(j,rules['preferences']):
             held+=1; continue
         if existing is None and same_url is not None:
             existing=merged[same_url]
@@ -192,6 +205,8 @@ def dashboard_jobs():
         else:
             merged[job_key(j)]=j
     jobs=list(merged.values())
+    for j in jobs:
+        j['sponsorship_status']=prefs.visa_status(j.get('description',''))
     jobs.sort(key=lambda j:(bool(j.get('source') in ('curated','board+curated')),
                              'graduate/program title' in j.get('flags',[]),j.get('published','')),reverse=True)
     return jobs,held

@@ -69,6 +69,7 @@ def from_html(parsed,html,today=None):
             ident=x.get("identifier")
             req=ident.get("value") if isinstance(ident,dict) else ""
             req=str(req or parsed[2]).strip()
+            if parsed[2] and req.casefold() != parsed[2].casefold(): continue
             if not isinstance(title,str) or not title.strip() or not isinstance(who,str) or not who.strip() or not req or not desc or EXPIRED.search(desc): continue
             until=x.get("validThrough")
             if until:
@@ -88,8 +89,9 @@ def from_html(parsed,html,today=None):
             if not loc:
                 loc=parsed[1][-2].replace("-"," ") if len(parsed[1])>=4 and parsed[1][-2]!="job" else ""
             return dict(id=req,company=who,title=title,location=loc,url=canonical(parsed),
-                        description=desc[:18000],published=str(x.get("datePosted") or ""),source="resume-discovery",ats="workday",
-                        board_token=parsed[0],employment=x.get("employmentType") or "")
+                        description=desc,published=str(x.get("datePosted") or ""),source="resume-discovery",ats="workday",
+                        board_token=parsed[0],employment=x.get("employmentType") or "",
+                        workplace="remote" if x.get("jobLocationType")=="TELECOMMUTE" else "")
     return None
 
 class SameTenantRedirect(HTTPRedirectHandler):
