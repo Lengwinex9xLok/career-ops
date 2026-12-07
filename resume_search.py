@@ -266,7 +266,7 @@ LOCATION_RULE = re.compile(
     r"(?:(?:,\s*(?:or\s+)?|\s+(?:or|and)\s+)(?:the )?" + COUNTRY + r")*"
     r"(?:\s+only)?(?=\s*(?:[.!?;]|$)|\s+and work (?:remotely|from)\b)", re.I)
 
-LISTING_GROUPS = ("location_review", "experience_review", "talent_pool")
+LISTING_GROUPS = ("location_review", "experience_review", "education_review", "talent_pool")
 
 MONTHS = "January February March April May June July August September October November December".lower().split()
 MONTH_NUMBER = {name: number for number, month in enumerate(MONTHS, 1) for name in (month, month[:3])}
@@ -341,7 +341,40 @@ def misses_graduation_deadline(jd, graduation):
             return True
     return False
 
-def group_listings(jobs, preferences, graduation=None, rejected=None):
+MASTER_CS = r"(?:master(?:['’]?s)?(?: degree)?|master of science|m\.?sc\.?|m\.?s\.?)" \
+            r"(?:\s+in\s+|\s*[,|:]\s*|\s+)(?:computer science|CS)\b"
+MASTER_CS_REQUIREMENT = re.compile(rf"(?:a\s+)?{MASTER_CS}(?:\s+(?:is )?required)?[.!]?", re.I)
+MASTER_CS_EDUCATION = re.compile(rf"(?:education\s*:\s*)?{MASTER_CS}(?=\s*(?:$|[.,|(–—-]))", re.I)
+
+def lacks_cs_masters_evidence(resume):
+    text = resume.get("confirmed_text", "") if resume.get("confirmed") is True else ""
+    if not text.strip():
+        return False
+    for line in text.splitlines():
+        if MASTER_CS_EDUCATION.match(line.strip(" \t-*•")) and not re.search(
+                r"\b(?:expected|anticipated|candidate|student|pursuing|coursework|in progress|incomplete|not completed|not awarded)\b", line, re.I):
+            return False
+    return True
+
+def cs_masters_quote(job):
+    text = job.get("qualifications", job.get("description", ""))
+    if not MASTER_CS_REQUIREMENT.search(text):
+        return ""
+    _, rows, _ = resume_evidence.requirements(text)
+    for quote, priority, start, end in rows:
+        if priority == "preferred" or not MASTER_CS_REQUIREMENT.fullmatch(quote):
+            continue
+        if re.search(r"\b(?:or|and/or)\s*$", text[:start], re.I) or re.match(
+                r"\s*(?:[-*•]\s*)?(?:or\b|preferred\b|(?:equivalent|comparable)\s+(?:work |practical )?experience\b)", text[end:], re.I):
+            continue
+        if priority == "responsibility":
+            # Old SmartRecruiters rows joined qualifications to the last duty without its heading.
+            if job.get("ats") != "smartrecruiters" or "qualifications" in job or text[end:].strip():
+                continue
+        return quote
+    return ""
+
+def group_listings(jobs, preferences, graduation=None, rejected=None, *, check_masters=False):
     main = []
     groups = {key: [] for key in LISTING_GROUPS}
     for job in jobs:
@@ -366,6 +399,8 @@ def group_listings(jobs, preferences, graduation=None, rejected=None):
         quotes = prefs.experience_boundary_quotes(jd, preferences["years"])
         if quotes:
             groups["experience_review"].append(dict(job, routing_quotes=quotes))
+        elif check_masters and (degree_quote := cs_masters_quote(job)):
+            groups["education_review"].append(dict(job, routing_quote=degree_quote))
         else:
             main.append(job)
     return main, groups
@@ -570,7 +605,8 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read,
         link=urlsplit(j["url"])._replace(query="",fragment="").geturl()
         if k in keys or link in links: continue
         keys.add(k);links.add(link);output.append(j)
-    output, groups = group_listings(output, rules["preferences"], graduation_evidence(row), rejected)
+    output, groups = group_listings(output, rules["preferences"], graduation_evidence(row), rejected,
+                                    check_masters=lacks_cs_masters_evidence(row))
     status.update({key: rows[:20] for key, rows in groups.items()})
     output=output[:20]
     status["diagnostics"]["candidates_by_source"] = dict(Counter(j["ats"] for j in output))
@@ -605,7 +641,8 @@ def dashboard(row=None):
         previous_main = len(jobs)
         jobs = jobs + [job for key in LISTING_GROUPS for job in result.get(key, [])]
         rejected = Counter(result.get("diagnostics", {}).get("rejected", {}))
-        jobs, groups = group_listings(jobs, career.search_preferences(), graduation, rejected)
+        jobs, groups = group_listings(jobs, career.search_preferences(), graduation, rejected,
+                                      check_masters=lacks_cs_masters_evidence(row))
         result.update(groups)
         result["reclassified"] = previous_main != len(jobs)
         if "diagnostics" in result:

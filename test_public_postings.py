@@ -37,6 +37,55 @@ PERSONIO_FEED = b"""<workzag-jobs><position><id>456</id><name>UX Designer</name>
 
 
 class PublicPostingTests(unittest.TestCase):
+    def test_cs_masters_qualification_in_search_and_cached_results(self):
+        quote = "Masters in computer science."
+        duties = "Responsibilities:\nBuild web interfaces in JavaScript and Python."
+        feed = smart_post(name="Software Engineer", jobAd={"sections":{
+            "jobDescription":{"text":duties}, "qualifications":{"text":quote}}})
+        resume = dict(confirmed=True, confirmed_text="Education: BS Computer Science, May 2024.\nBuilt Python APIs.")
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(career, ROOT=Path(folder),
+                DATA=Path(folder)/"data", OUT=Path(folder)/"out"), patch.object(public_postings, "fetch", return_value=feed):
+            career.save(career.DATA/"my_resume.json", resume)
+            search.run(resume, key="fixture", direction="software", finder=lambda q,k:[search.identity(SMART)])
+            page = demo.listing()
+            self.assertEqual([j["id"] for j in page["jobs"]], [])
+            job, = page["discovery"]["education_review"]
+            self.assertEqual(job["routing_quote"], quote)
+            _, requirements, _ = search.resume_evidence.requirements(job["description"])
+            self.assertEqual([p for q,p,_,_ in requirements if q == quote], ["unknown"])
+            self.assertEqual(page["discovery"]["diagnostics"]["qualified"], 0)
+            legacy = search.read_state()
+            legacy.pop("education_review")
+            legacy["jobs"] = [dict(job, description=duties+"\n"+quote)]
+            legacy["jobs"][0].pop("routing_quote")
+            legacy["jobs"][0].pop("qualifications")
+            legacy["diagnostics"].update(qualified=1, rejected={})
+            career.save(career.OUT/"resume_discovery.json", legacy)
+            page = demo.listing()
+            self.assertEqual(page["jobs"], [])
+            self.assertEqual(page["discovery"]["education_review"][0]["routing_quote"], quote)
+            self.assertEqual(page["discovery"]["diagnostics"]["qualified"], 0)
+
+    def test_masters_review_uses_qualification_and_confirmed_degree(self):
+        quote = "Masters in computer science."
+        for line, expected in (
+            ("BS in Computer Science, May 2024", True), ("M.S. in Computer Science, May 2024", False),
+            ("Education: MSc Computer Science", False), ("MS in Physics, May 2024", True),
+            ("MS in Computer Science (expected May 2028)", True),
+            ("MS in Computer Science (not completed)", True),
+            ("Mentored graduates with a master's in computer science.", True),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(search.lacks_cs_masters_evidence(dict(confirmed=True, confirmed_text=line)), expected)
+        self.assertFalse(search.lacks_cs_masters_evidence(dict(confirmed=False, text="BS Computer Science")))
+        for qualifications in ("Preferred qualifications:\n"+quote, "Bachelor’s or Master's degree in Computer Science.",
+                               quote+"\nOr equivalent practical experience.", "Bachelor's degree or\n"+quote,
+                               "Master's degree in Computer Science preferred.", ""):
+            with self.subTest(qualifications=qualifications):
+                self.assertFalse(search.cs_masters_quote(dict(description=quote, qualifications=qualifications)))
+        self.assertEqual(search.cs_masters_quote(dict(qualifications="Master’s degree in Computer Science is required.")),
+                         "Master’s degree in Computer Science is required.")
+
     def test_matching_title_with_unrelated_duties_is_identified(self):
         resume = "Used Python and SQL for actuarial reserving and IBNR analysis."
         job = dict(id="I1", company="Synthetic", location="Boston, MA", title="Actuarial Analyst")

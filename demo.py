@@ -178,9 +178,14 @@ def listing():
             item["also_discovered"]=True
             if job.get("routing_quote") or job.get("routing_quotes"):
                 item.update(description=job["description"], title=job["title"], location=job["location"])
+                if "qualifications" in job:
+                    item["qualifications"] = job["qualifications"]
+                elif job.get("ats") == "smartrecruiters":
+                    item["ats"] = job["ats"]
         else:
             fresh.append(job)
-    jobs, groups=resume_search.group_listings(fresh+jobs,career.search_preferences(),resume_search.graduation_evidence(resume))
+    jobs, groups=resume_search.group_listings(fresh+jobs,career.search_preferences(),resume_search.graduation_evidence(resume),
+                                             check_masters=resume_search.lacks_cs_masters_evidence(resume))
     discovery=dict(discovery, **groups)
     scan=career.read_json(career.OUT/"last_scan.json",{})
     has_data=bool(jobs or any(groups.values()) or (career.OUT/"queue.json").is_file() or discovery.get("status","not_run")!="not_run")

@@ -66,11 +66,17 @@ def load(provider, tenant, ids):
             return []
         sections = j.get("jobAd", {}).get("sections", {})
         loc = j.get("location") or {}
-        return [record(job_id, j.get("company", {}).get("name") or tenant, j.get("name"),
+        qualifications = plain((sections.get("qualifications") or {}).get("text"))
+        parts = []
+        for key, heading in (("jobDescription", ""), ("qualifications", "Qualifications:"),
+                             ("additionalInformation", "Additional information:")):
+            content = (sections.get(key) or {}).get("text")
+            if content:
+                parts.extend((heading, content))
+        job = record(job_id, j.get("company", {}).get("name") or tenant, j.get("name"),
                        loc.get("fullLocation") or ", ".join(filter(None, (loc.get("city"), loc.get("region"), loc.get("country")))),
-                       url, [(sections.get(k) or {}).get("text") for k in
-                             ("jobDescription", "qualifications", "additionalInformation")],
-                       j.get("releasedDate"), (j.get("typeOfEmployment") or {}).get("label"),"remote" if loc.get("remote") is True else "")]
+                       url, parts, j.get("releasedDate"), (j.get("typeOfEmployment") or {}).get("label"),"remote" if loc.get("remote") is True else "")
+        return [dict(job, qualifications=qualifications)]
     if provider == "workable":
         if not re.fullmatch(TENANT, tenant):
             raise ValueError("Invalid public tenant")
