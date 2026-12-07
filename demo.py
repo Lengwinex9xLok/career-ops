@@ -164,7 +164,8 @@ def update_batch(body):
 
 def listing():
     jobs,held=career.dashboard_jobs()
-    discovered, discovery=resume_search.dashboard()
+    resume = resume_library.stored()
+    discovered, discovery=resume_search.dashboard(resume)
     history=career.read_json(career.DATA/"submitted.json",[])
     by_id={career.job_key(j):j for j in jobs}
     canon=lambda u: urlsplit(u)._replace(query="",fragment="").geturl().rstrip("/")
@@ -179,7 +180,7 @@ def listing():
                 item.update(description=job["description"], title=job["title"], location=job["location"])
         else:
             fresh.append(job)
-    jobs, groups=resume_search.group_listings(fresh+jobs,career.search_preferences())
+    jobs, groups=resume_search.group_listings(fresh+jobs,career.search_preferences(),resume_search.graduation_evidence(resume))
     discovery=dict(discovery, **groups)
     scan=career.read_json(career.OUT/"last_scan.json",{})
     has_data=bool(jobs or any(groups.values()) or (career.OUT/"queue.json").is_file() or discovery.get("status","not_run")!="not_run")

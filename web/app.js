@@ -7,7 +7,7 @@ const flags={"possible no sponsorship; read exact clause":"职位可能不提供
 const jobSource=j=>j.source==="resume-discovery"?"简历搜索":j.also_discovered?"简历搜索 · 已收录":j.source==="curated"?"手动加入":j.source==="board+curated"?"固定官网 · 手动补充":"固定官网";
 const rejectNames={inactive_or_not_fulltime:"已下架或非全职",missing_jd:"缺 JD",location:"不在美国或地点无从确认",clearance_or_citizenship:"要求安全许可或公民身份",already_applied:"疑似与已投记录重复",title_or_scope:"职级或方向不符合筛选",sponsorship:"JD 标明不担保",experience:"经验门槛至少 3 年",weak_match:"和简历的匹配依据不足"};
 const node=(tag,t)=>{const n=document.createElement(tag); n.textContent=t;return n;};
-Object.assign(rejectNames,{non_vacancy:"测试占位或人才库登记",location:"与地点偏好不符",sponsorship:"与签证担保偏好不符",employment:"未匹配所选用工类型",work_mode:"未匹配所选工作方式",experience:"超过所选经验门槛",inactive_or_not_fulltime:"已关闭或未公开"});
+Object.assign(rejectNames,{non_vacancy:"测试占位或人才库登记",location:"与地点偏好不符",sponsorship:"与签证担保偏好不符",employment:"未匹配所选用工类型",work_mode:"未匹配所选工作方式",experience:"超过所选经验门槛",graduation_deadline:"毕业日期不符合岗位截止条件",inactive_or_not_fulltime:"已关闭或未公开"});
 async function api(path,body){
  const opts=body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Career-Token":state.token},body:JSON.stringify(body)};
  const res=await fetch(path,opts);const data=await res.json();

@@ -25,6 +25,60 @@ def docx(lines):
     return base64.b64encode(stream.getvalue()).decode()
 
 class SearchFlow(unittest.TestCase):
+    def test_graduation_cutoff_boundaries_and_evidence(self):
+        strict = "Applicants must have graduated before December 2014."
+        inclusive = "Basic Qualifications:\nBachelor's degree (with a graduation date no later than December 2014)"
+        alternatives = inclusive.replace("Bachelor's degree", "Associate's degree or Bachelor's degree")
+        for line, jd, excluded in (
+            ("Graduated in 2024", strict, True), ("Graduated in 2014", strict, False),
+            ("Graduated in November 2014", strict, False), ("Graduated in December 2014", strict, True),
+            ("Graduated in December 2014", inclusive, False), ("Graduated in January 2015", inclusive, True),
+            ("Software Engineer, May 2024", strict, False), ("Graduated in 2024", "Applications must arrive before December 2014.", False),
+            ("Graduated in 2024", inclusive.replace("Basic Qualifications", "Preferred Qualifications"), False),
+            ("Graduated in 2024", inclusive+"\nor equivalent work experience.", False),
+            ("Education: BS Computer Science, 2012\nMS Computer Science, 2024", inclusive, False),
+            ("Education: BS Computer Science\nMS Computer Science, 2024", inclusive, False),
+            ("BS Computer Science, enrolled: May 2024", strict, False),
+            ("Education: AS Computer Science, May 2024", alternatives, False),
+            ("Education: Associate's degree, May 2024", alternatives, False),
+            ("Graduated in 2024", alternatives, False),
+            ("Education: AS Computer Science, 2020\nBS Computer Science, 2024", alternatives, False),
+            ("Education: BS Computer Science, May 2024", alternatives, True),
+            ("Graduated in 2024", inclusive.replace("with a graduation date", "without any requirement for a graduation date"), False),
+        ):
+            with self.subTest(line=line, jd=jd):
+                graduation = rs.graduation_evidence(dict(confirmed=True, confirmed_text=line))
+                self.assertEqual(rs.misses_graduation_deadline(jd, graduation), excluded)
+        for row in (dict(confirmed=False, confirmed_text="Graduated in 2024"),
+                    dict(confirmed=True, text="Graduated in 2024")):
+            self.assertIsNone(rs.graduation_evidence(row))
+
+    def test_graduation_deadline_in_search_and_cached_results(self):
+        resume = dict(confirmed=True, confirmed_text="Built Python APIs as a software engineer.\nEducation: BS Computer Science, May 2024.", focus_lines=[1])
+        descriptions = {
+            "1": "We build Python APIs. Applicants must have graduated before December 2014.",
+            "2": "We build Python APIs.\nBasic Qualifications:\nAssociate's degree or Bachelor's degree (with a graduation date no later than December 2014)",
+            "3": "We build Python APIs. The company was founded in December 2014.",
+        }
+        posts = [dict(id=i, title="Software Engineer", content=jd, location={"name":"United States"},
+                      absolute_url=f"https://job-boards.greenhouse.io/fiction/jobs/{i}") for i,jd in descriptions.items()]
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(career, ROOT=Path(folder),
+                DATA=Path(folder)/"data", OUT=Path(folder)/"out"):
+            career.save(career.DATA/"my_resume.json", resume)
+            rs.run(resume, key="fixture", direction="software", finder=lambda q,k:[("greenhouse","fiction",i) for i in descriptions],
+                   loader=lambda ats,tenant:("Fiction", posts))
+            page = demo.listing()
+            self.assertEqual([j["id"] for j in page["jobs"]], ["3"])
+            self.assertEqual(page["discovery"]["diagnostics"]["rejected"], {"graduation_deadline": 2})
+            old = rs.read_state()
+            old["jobs"] = [dict(page["jobs"][0], id=p["id"], url=p["absolute_url"], description=p["content"]) for p in posts]
+            old["diagnostics"].update(qualified=3, rejected={})
+            career.save(career.OUT/"resume_discovery.json", old)
+            for _ in range(2):
+                refreshed = demo.listing()
+                self.assertEqual([j["id"] for j in refreshed["jobs"]], ["3"])
+                self.assertEqual(refreshed["discovery"]["diagnostics"]["rejected"], {"graduation_deadline": 2})
+
     def test_experience_boundary_search_and_cached_disclosure(self):
         inclusive = "This role is for candidates with 0–2 YOE and an interest in APIs."
         exclusive = "You have less than two years of engineering experience."

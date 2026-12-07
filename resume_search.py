@@ -268,12 +268,91 @@ LOCATION_RULE = re.compile(
 
 LISTING_GROUPS = ("location_review", "experience_review", "talent_pool")
 
-def group_listings(jobs, preferences):
+MONTHS = "January February March April May June July August September October November December".lower().split()
+MONTH_NUMBER = {name: number for number, month in enumerate(MONTHS, 1) for name in (month, month[:3])}
+MONTH = "(?:" + "|".join(MONTH_NUMBER) + ")"
+YEAR = r"(?:19|20)\d{2}"
+DEGREE_LINE = re.compile(r"^(?:education\s*:\s*)?(bachelor|associate|master|doctorate|ph\.?d|(?-i:[ABM]\.?[AS]))\b", re.I)
+GRADUATED = re.compile(r"\b(?:graduated(?: in)?|graduation(?: date)?\s*:|class of)\s+", re.I)
+DEGREE_DATE = re.compile(rf"(?:(?P<month>{MONTH})\.?\s+)?(?P<year>{YEAR})[.\s]*$", re.I)
+GRADUATION_LIMIT = re.compile(
+    rf"\b(?:graduation date|graduated?|graduating)\s+(?P<bound>before|prior to|no later than|by)\s+"
+    rf"(?P<month>{MONTH})\.?\s+(?P<year>{YEAR})\b", re.I)
+
+def graduation_evidence(row):
+    """Read degree levels and the earliest possible month from confirmed education lines."""
+    if row.get("confirmed") is not True:
+        return None
+    dates = []
+    degrees = set()
+    for raw in (row.get("confirmed_text") or "").splitlines():
+        line = raw.strip(" \t-*•")
+        date = DEGREE_DATE.search(line)
+        degree = DEGREE_LINE.match(line)
+        if not degree and not GRADUATED.match(line):
+            continue
+        if not date or len(re.findall(rf"\b{YEAR}\b", line)) != 1:
+            return None
+        prefix = line[:date.start()]
+        marker = GRADUATED.search(prefix)
+        if re.search(r"\b(?:started|enrolled|admitted|attended|enrollment|admission)\b", prefix, re.I):
+            return None
+        if not ((marker and marker.end() == len(prefix)) or prefix.rstrip().endswith((",", "|", ":"))):
+            return None
+        dates.append((int(date["year"]), MONTH_NUMBER.get((date["month"] or "").lower(), 1)))
+        level = degree[1].lower().replace(".", "") if degree else "unknown"
+        degrees.add({"bs":"bachelor","ba":"bachelor","as":"associate","aa":"associate",
+                     "ms":"master","ma":"master"}.get(level, level))
+    return {"earliest": min(dates), "degrees": degrees} if dates else None
+
+def misses_graduation_deadline(jd, graduation):
+    if not graduation or "graduat" not in jd.lower():
+        return False
+    section = ""
+    # An alternative on the following line belongs to the same qualification.
+    jd = re.sub(r"\n\s*(?:[-•]\s*)?or\s+", " or ", jd, flags=re.I)
+    for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", jd):
+        clause = sentence.strip(" \t-*•")
+        header = re.match(r"(basic qualifications|required qualifications|minimum qualifications|requirements|preferred qualifications|preferred majors|nice to have)\s*(?::|$)", clause, re.I)
+        if header:
+            section = header[1].lower()
+            clause = clause[header.end():].strip()
+        limit = GRADUATION_LIMIT.search(clause)
+        if not limit or section.startswith(("preferred", "nice to have")):
+            continue
+        if re.search(r"\b(?:preferred|optional|not required|equivalent experience|equivalent work experience|unless)\b", clause, re.I):
+            continue
+        prefix = clause[:limit.start()]
+        explicit = re.fullmatch(r"(?:(?:you|(?:all )?(?:applicants|candidates))\s+)?must (?:have )?", prefix, re.I)
+        degree_cutoff = section and DEGREE_LINE.match(clause) and re.search(r"\bdegree\s*\(?\s*with (?:a )?$", prefix, re.I)
+        if not (explicit or degree_cutoff):
+            continue
+        if degree_cutoff and re.search(r"\bor\b", prefix, re.I):
+            # A trailing parenthesis can qualify just the last of several degree options.
+            last = re.search(r"\bor (associate|bachelor|master)(?:['’]s)? degree\s*\(\s*with (?:a )?$", prefix, re.I)
+            if not last or graduation["degrees"] != {last[1].lower()}:
+                continue
+        # Keep alternatives and dates with unsupported qualifiers out of automatic exclusions.
+        if clause[limit.end():].strip(" \t).;"):
+            continue
+        cutoff = (int(limit["year"]), MONTH_NUMBER[limit["month"].lower()])
+        earliest = graduation["earliest"]
+        if earliest > cutoff or (earliest == cutoff and limit["bound"].lower() in ("before", "prior to")):
+            return True
+    return False
+
+def group_listings(jobs, preferences, graduation=None, rejected=None):
     main = []
     groups = {key: [] for key in LISTING_GROUPS}
     for job in jobs:
         jd = job.get("description", "")
         if preferences["years"] is not None and prefs.minimum_years(jd) > preferences["years"]:
+            if rejected is not None:
+                rejected["experience"] += 1
+            continue
+        if misses_graduation_deadline(jd, graduation):
+            if rejected is not None:
+                rejected["graduation_deadline"] += 1
             continue
         title = job["title"]
         pool = POOL_STATEMENT.search(jd)
@@ -491,7 +570,7 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read,
         link=urlsplit(j["url"])._replace(query="",fragment="").geturl()
         if k in keys or link in links: continue
         keys.add(k);links.add(link);output.append(j)
-    output, groups = group_listings(output, rules["preferences"])
+    output, groups = group_listings(output, rules["preferences"], graduation_evidence(row), rejected)
     status.update({key: rows[:20] for key, rows in groups.items()})
     output=output[:20]
     status["diagnostics"]["candidates_by_source"] = dict(Counter(j["ats"] for j in output))
@@ -512,26 +591,24 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read,
         status["last_success"]=status["time"]
     return finish("partial" if failures or wd_unavailable else "ready")
 
-def dashboard():
+def dashboard(row=None):
     result=read_state()
-    row=resume_library.stored()
+    if row is None:
+        row=resume_library.stored()
     if not row or result.get("revision")!=revision(row):
         return [],{"status":"not_run"}
     result=dict(result)
     jobs=result.pop("jobs",[])
-    if any(key not in result for key in LISTING_GROUPS):
+    graduation = graduation_evidence(row)
+    if graduation or any(key not in result for key in LISTING_GROUPS):
         # Reclassify older snapshots without repeating their network searches.
         previous_main = len(jobs)
         jobs = jobs + [job for key in LISTING_GROUPS for job in result.get(key, [])]
-        previous_count = len(jobs)
-        jobs, groups = group_listings(jobs, career.search_preferences())
+        rejected = Counter(result.get("diagnostics", {}).get("rejected", {}))
+        jobs, groups = group_listings(jobs, career.search_preferences(), graduation, rejected)
         result.update(groups)
         result["reclassified"] = previous_main != len(jobs)
         if "diagnostics" in result:
-            rejected = Counter(result["diagnostics"].get("rejected", {}))
-            over_limit = previous_count - len(jobs) - sum(map(len, groups.values()))
-            if over_limit:
-                rejected["experience"] += over_limit
             result["diagnostics"] = dict(result["diagnostics"], qualified=len(jobs),
                 rejected=dict(rejected), candidates_by_source=dict(Counter(j["ats"] for j in jobs)))
     result.pop("revision",None)
