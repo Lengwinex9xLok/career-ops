@@ -11,6 +11,18 @@ import resume_search as search
 
 
 class PreferenceTests(unittest.TestCase):
+    def test_written_minimum_is_a_lower_bound_only(self):
+        for text, years in (
+            ("Minimum four years", 4), ("A minimum of four years of relevant experience.", 4),
+            ("Four years of experience preferred.", 0), ("Minimum four years of warranty coverage.", 0),
+            ("Our clients have at least four years of experience.", 0),
+            ("Candidates must have at least four years of Python experience.", 4),
+            ("Nice to have:\nMinimum four years of experience.\nRequired skills:\nMinimum two years of experience.", 2),
+            ("A minimum of four years of experience is not required.", 0),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(prefs.minimum_years(text),years)
+
     def test_required_and_preferred_years_are_distinct(self):
         jd="Required qualifications:\n2-4 years of Python experience.\nPreferred qualifications:\n5 years of experience."
         self.assertEqual(prefs.minimum_years(jd),2)

@@ -37,6 +37,11 @@ def validate(value):
 NO_VISA = re.compile(r"\b(?:no|without|(?:will not|cannot|can.t|unable to|not able to|does not|do not|not eligible to)\s+(?:(?:provide|offer|support|receive)\s+)?)\s*(?:(?:employment|work|visa|immigration)\s+)?sponsor(?:ship)?\b|\b(?:visa|immigration|employment) sponsorship (?:is )?(?:unavailable|not (?:available|provided|offered|supported))\b|\bwithout (?:the need for |requiring )?(?:visa |immigration )?sponsorship\b",re.I)
 YES_VISA = re.compile(r"\b(?:offers?|provides?) (?:work |employment |immigration |visa )sponsorship\b|\b(?:visa|immigration|employment) sponsorship (?:is )?(?:available|provided|offered)\b",re.I)
 YEARS = re.compile(r"\b(\d{1,2})(?:\s*[-–—]\s*\d{1,2}|\+)?\s+years?\s+(?:of\s+)?(?:[\w+#-]+\s+){0,4}experience\b",re.I)
+YEAR_WORDS = {word: n for n, word in enumerate("one two three four five six seven eight nine ten".split(), 1)}
+WRITTEN_MINIMUM = re.compile(
+    r"(?:^\s*(?:[-*•]\s*)?|:\s*|\b(?:you|applicants?|candidates?)\s+(?:must have|need(?:s)?|are required to have)\s+)"
+    r"(?:a\s+)?(?:minimum(?: of)?|at least)\s+(" + "|".join(YEAR_WORDS) + r")\s+years?\b"
+    r"(?:\s+(?:of\s+)?(?:[\w+#-]+\s+){0,4}experience\b|\s*$)", re.I)
 INTERN = re.compile(r"\b(?:intern|internship|co-op|working student)\b",re.I)
 SENIOR = re.compile(r"\b(?:senior|sr|staff|principal|lead|director|head|manager|vice president|vp|chief|executive)\b",re.I)
 EMPLOYMENT = {"full":r"full[ _-]?time","part":r"part[ _-]?time","contract":r"contract(?:or)?|temporary","intern":INTERN.pattern}
@@ -58,11 +63,13 @@ def minimum_years(text):
     minimum=0
     preferred_section=False
     for line in text.splitlines():
-        if re.match(r"\s*(?:preferred|desired) qualifications\b",line,re.I): preferred_section=True
-        elif re.match(r"\s*(?:minimum|required|basic) qualifications\b",line,re.I): preferred_section=False
+        if re.match(r"\s*(?:(?:preferred|desired) qualifications\b|(?:nice to have|bonus points)\s*:?\s*$)",line,re.I): preferred_section=True
+        elif re.match(r"\s*(?:(?:minimum|required|basic) qualifications\b|required skills\b|requirements\s*:)",line,re.I): preferred_section=False
         for clause in re.split(r"[.;]",line):
             if preferred_section or re.search(r"\b(?:preferred|desired|optional|nice to have|up to)\b",clause,re.I): continue
             minimum=max([minimum]+[int(y) for y in YEARS.findall(clause)])
+            if not re.search(r"\b(?:no|not|or)\b",clause,re.I):
+                minimum=max([minimum]+[YEAR_WORDS[m.casefold()] for m in WRITTEN_MINIMUM.findall(clause)])
     return minimum
 
 def reason(job, p):

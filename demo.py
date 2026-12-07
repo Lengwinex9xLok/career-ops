@@ -170,16 +170,19 @@ def listing():
     canon=lambda u: urlsplit(u)._replace(query="",fragment="").geturl().rstrip("/")
     by_url={canon(j["url"]):j for j in jobs}
     fresh=[]
-    for job in discovered:
+    for job in [*discovered, *discovery.get("location_review", []), *discovery.get("talent_pool", [])]:
         if career.duplicate(job,history): continue
         item=by_id.get(career.job_key(job)) or by_url.get(canon(job["url"]))
         if item is not None:
             item["also_discovered"]=True
+            if job.get("routing_quote"):
+                item.update(description=job["description"], title=job["title"], location=job["location"])
         else:
             fresh.append(job)
-    jobs=fresh+jobs
+    jobs, groups=resume_search.group_listings(fresh+jobs,career.search_preferences())
+    discovery=dict(discovery, **groups)
     scan=career.read_json(career.OUT/"last_scan.json",{})
-    has_data=bool(jobs or (career.OUT/"queue.json").is_file() or discovery.get("status","not_run")!="not_run")
+    has_data=bool(jobs or any(groups.values()) or (career.OUT/"queue.json").is_file() or discovery.get("status","not_run")!="not_run")
     return dict(jobs=jobs if has_data else EXAMPLES,sample=not has_data,scan=scan,discovery=discovery,curatedHeld=held,
                 history=len(career.read_json(career.DATA/"submitted.json",[])))
 

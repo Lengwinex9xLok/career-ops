@@ -249,10 +249,41 @@ def job_from(atlas,token,name,j,rejections=None):
                 ats=atlas, board_token=token, employment=employment, workplace=workplace)
 
 HARD_ELIGIBILITY = prefs.HARD_ELIGIBILITY
-NON_VACANCY_TITLE = re.compile(
-    r"\b(?:test posting|dummy posting|do not apply)\b|"
+TEST_POSTING = re.compile(r"\b(?:test posting|dummy posting|do not apply)\b", re.I)
+POOL_TITLE = re.compile(
     r"(?:^|[\s:|\-])(?:talent (?:pool|community)|general application|expression of interest)"
     r"\s*(?:$|[:|\-–—])", re.I)
+POOL_STATEMENT = re.compile(
+    r"\bthis (?:posting|role|position|requisition) is (?:for |part of )?(?:a |our )?talent (?:pool|community)\b(?! manager)"
+    r"|\bthis (?:posting|application) is for future (?:opportunities|openings)\b"
+    r"|\bthis posting supports current and anticipated\b[^.!?\n]*\bhiring needs[.]\s*"
+    r"(?:applying allows [^.!?\n]+[.]\s*)?an immediate opening(?: or interview)? is not guaranteed\b[.]?", re.I)
+COUNTRY = r"(?:Germany|Poland|Canada|United Kingdom|Singapore)"
+LOCATION_RULE = re.compile(
+    r"\b(?:(?:you|(?:the )?(?:applicants?|candidates?)) (?:must|may|can|need to) be "
+    r"(?:located|based)|(?:this|the) (?:role|position) is (?:(?:only open|open only) to (?:candidates|applicants) (?:based|located)|based))"
+    r"\s+(?:anywhere |only )?in\s+(?:the )?" + COUNTRY +
+    r"(?:(?:,\s*(?:or\s+)?|\s+(?:or|and)\s+)(?:the )?" + COUNTRY + r")*"
+    r"(?:\s+only)?(?=\s*(?:[.!?;]|$)|\s+and work (?:remotely|from)\b)", re.I)
+
+def group_listings(jobs, preferences):
+    main = []
+    groups = {"location_review": [], "talent_pool": []}
+    for job in jobs:
+        jd = job.get("description", "")
+        if preferences["years"] is not None and prefs.minimum_years(jd) > preferences["years"]:
+            continue
+        title = job["title"]
+        pool = POOL_STATEMENT.search(jd)
+        if pool or POOL_TITLE.search(title):
+            groups["talent_pool"].append(dict(job, routing_quote=pool.group() if pool else title))
+            continue
+        restriction = LOCATION_RULE.search(jd) if prefs.US.search(job.get("location") or "") else None
+        if restriction:
+            groups["location_review"].append(dict(job, routing_quote=restriction.group()))
+        else:
+            main.append(job)
+    return main, groups
 
 def match_details(job,value):
     if not value.strip() or not job.get("description"): return None
@@ -271,7 +302,7 @@ def matched(job, items, value, rules, history, rejections=None, direction=None):
         if rejections is not None: rejections[reason]+=1
         return None
     title,d=job["title"],job["description"]
-    if NON_VACANCY_TITLE.search(title) or (
+    if TEST_POSTING.search(title) or (
             re.search(r"\btest\b", title, re.I) and len(re.findall(r"(?im)^\s*test\s*$", d)) >= 2):
         return reject("non_vacancy")
     if career.duplicate(job,history): return reject("already_applied")
@@ -322,6 +353,10 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read,
     status=dict(revision=rev,direction=direction,time=dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                 last_success=last,status="ready",queries=len(plan),added=0,new_companies=0,
                 roles=[x["aliases"][0] for x in items[:8]],jobs=previous.get("jobs",[]) if same else [])
+    if same:
+        for group in ("location_review", "talent_pool"):
+            if group in previous:
+                status[group] = previous[group]
     def finish(code):
         status["status"]=code
         # Another upload/confirmation may have replaced this evidence while network I/O ran.
@@ -450,6 +485,8 @@ def run(row, key=None, finder=search, loader=board, workday_loader=workday.read,
         link=urlsplit(j["url"])._replace(query="",fragment="").geturl()
         if k in keys or link in links: continue
         keys.add(k);links.add(link);output.append(j)
+    output, groups = group_listings(output, rules["preferences"])
+    status.update({key: rows[:20] for key, rows in groups.items()})
     output=output[:20]
     status["diagnostics"]["candidates_by_source"] = dict(Counter(j["ats"] for j in output))
     status["diagnostics"].update(qualified=len(output),rejected=dict(rejected))
@@ -476,6 +513,19 @@ def dashboard():
         return [],{"status":"not_run"}
     result=dict(result)
     jobs=result.pop("jobs",[])
+    if "talent_pool" not in result:
+        # Reclassify older snapshots without repeating their network searches.
+        previous_count = len(jobs)
+        jobs, groups = group_listings(jobs, career.search_preferences())
+        result.update(groups)
+        result["reclassified"] = previous_count != len(jobs)
+        if "diagnostics" in result:
+            rejected = Counter(result["diagnostics"].get("rejected", {}))
+            over_limit = previous_count - len(jobs) - sum(map(len, groups.values()))
+            if over_limit:
+                rejected["experience"] += over_limit
+            result["diagnostics"] = dict(result["diagnostics"], qualified=len(jobs),
+                rejected=dict(rejected), candidates_by_source=dict(Counter(j["ats"] for j in jobs)))
     result.pop("revision",None)
     return jobs,result
 

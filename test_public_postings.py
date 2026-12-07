@@ -61,7 +61,10 @@ class PublicPostingTests(unittest.TestCase):
         ):
             with self.subTest(title=title):
                 job = dict(id="P1", company="Example", location="Boston, MA", title=title, description=desc)
-                self.assertEqual(bool(search.matched(job, tracks, resume, rules, [])), expected)
+                match = search.matched(job, tracks, resume, rules, [])
+                main, groups = search.group_listings([match] if match else [], career.prefs.DEFAULT)
+                self.assertEqual(bool(main), expected)
+                self.assertEqual(bool(groups["talent_pool"]), title.startswith("Talent Pool:"))
 
     def test_discover_from_resume_without_configured_employers(self):
         links = [SMART, WORKABLE, PERSONIO]

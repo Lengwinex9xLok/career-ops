@@ -25,6 +25,53 @@ def docx(lines):
     return base64.b64encode(stream.getvalue()).decode()
 
 class SearchFlow(unittest.TestCase):
+    def test_search_routes_years_location_and_pool_before_display(self):
+        row = dict(confirmed=True, confirmed_text="Software engineer with two years of experience. Built Python APIs.")
+        descriptions = {
+            "1": "Minimum four years of experience.",
+            "2": "You may be located anywhere in Germany or Poland and work remotely.",
+            "3": "This posting supports current and anticipated early-career hiring needs. An immediate opening or interview is not guaranteed.",
+            "4": "Our clients are located in Germany or Poland. Four years of experience preferred. Join our talent community for alerts. An immediate opening or interview is not guaranteed.",
+        }
+        postings = [dict(id=i, title="Software Engineer", content=desc, location={"name":"United States"},
+                         absolute_url=f"https://job-boards.greenhouse.io/fiction/jobs/{i}")
+                    for i, desc in descriptions.items()]
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(career, ROOT=Path(folder),
+                DATA=Path(folder)/"data", OUT=Path(folder)/"out"):
+            career.save(career.DATA/"my_resume.json",row)
+            career.save(career.DATA/"search_preferences.json",dict(career.prefs.DEFAULT,market="United States",years=2))
+            rs.run(row,key="fixture",direction="software",
+                   finder=lambda q,k:[("greenhouse","fiction",i) for i in descriptions],
+                   loader=lambda ats,tenant:("Fiction",postings))
+            page = demo.listing()
+            groups = page["discovery"]
+            for group, actual, expected in (
+                ("years", [j["id"] for j in page["jobs"] if j["id"]=="1"], []),
+                ("location_review", [j["id"] for j in groups.get("location_review",[])], ["2"]),
+                ("talent_pool", [j["id"] for j in groups.get("talent_pool",[])], ["3"]),
+                ("main", [j["id"] for j in page["jobs"]], ["4"]),
+            ):
+                with self.subTest(group=group):
+                    self.assertEqual(actual,expected)
+            for group in ("location_review","talent_pool"):
+                for job in groups.get(group,[]):
+                    self.assertIn(job["routing_quote"],descriptions[job["id"]])
+            self.assertEqual(groups["talent_pool"][0]["routing_quote"],descriptions["3"])
+            # A saved pre-routing snapshot should display the same queues on refresh.
+            legacy = rs.read_state()
+            legacy.pop("talent_pool")
+            legacy.pop("location_review")
+            legacy["jobs"] = [dict(page["jobs"][0], id=i, description=desc,
+                                   url=f"https://job-boards.greenhouse.io/fiction/jobs/{i}")
+                              for i,desc in descriptions.items()]
+            legacy["diagnostics"] = dict(legacy["diagnostics"], qualified=4, rejected={})
+            career.save(career.OUT/"resume_discovery.json",legacy)
+            refreshed = demo.listing()
+            self.assertEqual([j["id"] for j in refreshed["jobs"]],["4"])
+            for group in ("location_review","talent_pool"):
+                self.assertEqual([r["id"] for r in refreshed["discovery"][group]],[r["id"] for r in groups[group]])
+            self.assertEqual(refreshed["discovery"]["diagnostics"]["rejected"],{"experience":1})
+
     def test_specialist_role_options_from_experience(self):
         samples = [
             ("Built React components in TypeScript and improved keyboard accessibility.", {"frontend"}),

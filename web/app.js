@@ -213,6 +213,22 @@ function render(){
  const q=$("search").value.trim().toLowerCase(), lane=$("lane").value;
  const waiting=state.roleId && data.discovery?.direction!==state.roleId;
  const rows=waiting?[]:state.roleId?data.jobs.filter(j=>j.source==="resume-discovery"||j.also_discovered):data.jobs;
+ for(const [key,id,label] of [["location_review","location-review","地点待核对"],["talent_pool","talent-pool","人才池"]]){
+  const group=$(id);
+  const jobs=(waiting?[]:data.discovery?.[key]||[]).filter(j=>!state.roleId||j.source==="resume-discovery"||j.also_discovered);
+  group.hidden=!jobs.length;
+  group.querySelector("summary").textContent=label+"（"+jobs.length+"）";
+  group.querySelector("ul").replaceChildren(...jobs.map(j=>{
+   const li=node("li",""),title=j.company+" · "+j.title;
+   try{const url=new URL(j.url);
+    if(url.protocol!=="https:")throw new Error();
+    const link=node("a",title);link.href=url.href;link.target="_blank";link.rel="noopener noreferrer";li.append(link);
+   }catch{li.append(title);}
+   li.append(node("p",(key==="location_review"?"地点字段："+j.location+"。":"")+"招聘原文："+j.routing_quote));
+   return li;
+  }));
+ }
+ msg("held",(data.scan?.excluded||[]).length+(data.curatedHeld||0)+(waiting?0:(data.discovery?.location_review||[]).length));
  msg("count",waiting||data.sample?"—":rows.length);
  showDiscovery(waiting?{status:"not_run"}:data.discovery||{});
  const list=rows.filter(j=>(!lane||j.lane===lane)&&[j.company,j.title,j.location].join(" ").toLowerCase().includes(q));
@@ -241,7 +257,7 @@ function render(){
 function loadData(d){
  evidenceRequests=new Map();
  state.data=d;state.token=d.token||state.token;
- msg("count",d.sample?"—":d.jobs.length);msg("history",d.history);msg("held",(d.scan.excluded||[]).length+(d.curatedHeld||0));
+ msg("count",d.sample?"—":d.jobs.length);msg("history",d.history);
  msg("status",d.scan.allFailed?"这次扫描未成功；保留先前结果。":d.sample?"当前没有实际候选岗位。":(d.scan.time?"最近扫描："+new Date(d.scan.time).toLocaleString():"已加载本地岗位。"));
  const errors=d.scan.errors||[];$("issues").hidden=!errors.length;$("errors").replaceChildren(...errors.map(t=>node("li",t)));
  show(null);render();
@@ -484,7 +500,7 @@ let discovering=false;
 function showDiscovery(d){
  const at=d.last_success?" · 上次完整搜索 "+new Date(d.last_success).toLocaleString():"";
  const hints={not_run:"尚未按这份简历搜索。",missing_key:"按简历找岗需要配置 TAVILY_API_KEY。",no_text:"没读到文字，请用可复制文字的 PDF 或 Word。",no_signals:"没找到可搜索的经历或技能。可以补充后再搜。",provider_error:"搜索服务或官网验证失败，保留先前结果。",resume_changed:"已换简历，请对新简历重搜。"};
- const result="找到名单外公司 "+(d.new_companies||0)+" 家，本次新增匹配岗位 "+(d.added||0)+" 个";
+ const result=d.reclassified?"已按当前筛选规则复核本地结果，主列表保留 "+(d.diagnostics?.qualified||0)+" 个岗位":"找到名单外公司 "+(d.new_companies||0)+" 家，本次新增匹配岗位 "+(d.added||0)+" 个";
  const line=d.status==="ready"?result+"。":d.status==="partial"?"部分来源无法核对。"+result+"。":hints[d.status]||"确认经历后可预览搜索词。";
  msg("discovery-status",line+at);
  const audit=d.diagnostics;
