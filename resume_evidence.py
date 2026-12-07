@@ -63,6 +63,30 @@ LANGUAGE = r"(?<![\w+#-])(?:C\+\+|C|Java|Golang|(?-i:Go|Rust))(?=$|[^\w+#-]|-bas
 PROFICIENCY_REQUIREMENT = re.compile(
     rf"proficiency in (?P<options>{LANGUAGE_NAME}(?:,\s*{LANGUAGE_NAME})*?,?\s+or\s+{LANGUAGE_NAME})"
     r" demonstrated through classes, internships, or personal projects[.!]?", re.I)
+CPP_FOUNDATION = re.compile(r"(?:a )?(?:solid|strong) foundation in C\+\+,? including (.+?)[.!]?", re.I)
+CPP_TOPICS = {
+    "memory management": r"memory management|RAII",
+    "references": r"(?:pass[- ]by[- ]reference|references?)",
+    "pointers": r"(?:(?:smart |raw )?pointers?|(?:unique|shared|weak)_ptr)",
+    "standard library": r"(?:standard library|STL|std::vector)",
+    "object-oriented programming": r"(?:object[- ]oriented(?: programming)?|OOP)",
+    "generic programming": r"(?:generic programming|(?:function|class) templates?)",
+}
+CPP_NAME = re.compile(r"(?<![\w+#])C\+\+(?:\d{2})?(?![\w+#])", re.I)
+
+def cpp_foundation_topics(quote):
+    match = CPP_FOUNDATION.fullmatch(quote)
+    if not match:
+        return ()
+    topics = []
+    for part in re.split(r",\s*(?:and\s+)?|\s+and\s+", match[1].lower()):
+        name = re.sub(r"^(?:the |basic )+", "", part.strip()).replace("object oriented", "object-oriented")
+        if name == "object-oriented":
+            name = "object-oriented programming"
+        if name not in CPP_TOPICS:
+            return ()
+        topics.append(name)
+    return tuple(dict.fromkeys(topics))
 EITHER_LANGUAGE = r"(?:C\+\+\s+or\s+Java|Java\s+or\s+C\+\+)(?![\w+#])"
 LANGUAGE_REQUIREMENT = re.compile(
     rf"(?:(?:you|candidates|applicants) must have )?(?:(?:experience developing(?: software)?|development experience) "
@@ -244,7 +268,7 @@ def _requirement_rows(jd, company=""):
             local = "preferred" if PREFERRED.search(part) else (
                 "required" if re.search(r"\b(?:must|required|minimum)\b",part,re.I) else priority)
             if local == "qualification":
-                local = "required" if PROFICIENCY_REQUIREMENT.fullmatch(part) else "unknown"
+                local = "required" if PROFICIENCY_REQUIREMENT.fullmatch(part) or cpp_foundation_topics(part) else "unknown"
             # Older flattened Workday descriptions can put adjacent qualification bullets on one line.
             if not structured and local != "preferred" and re.search(r"what['’]s required of me\?\s*$", jd[:index], re.I):
                 match = INLINE_LANGUAGE.search(part)
@@ -263,12 +287,56 @@ def requirements(jd):
     fmt, rows, _ = _requirement_rows(jd)
     return fmt, [row[:4] for row in rows], False
 
+def _mandatory_clause(jd, quote, priority, start, end):
+    return ((priority == "required" or jd.strip() == quote)
+            and not re.search(r"\bor\s*$", jd[:start], re.I)
+            and not re.match(r"\s*(?:[-*•]\s*)?(?:or\b|preferred\b|equivalent experience\b)", jd[end:], re.I))
+
+def cpp_foundation_assessment(jd, quote, priority, start, end, entries):
+    topics = cpp_foundation_topics(quote)
+    if not topics or not _mandatory_clause(jd, quote, priority, start, end):
+        return None
+    matched, citations = set(), []
+    for item in entries:
+        supported = set()
+        for clause in re.split(r"[;.!?]|\b(?:but|whereas|while)\b", item["text"], flags=re.I):
+            if not CPP_NAME.search(clause) or NEG.search(clause):
+                continue
+            if re.search(r"\b(?:plan(?:ned)? to|hope to|want to|will|intend to|observed|shadowed)\b", clause, re.I):
+                continue
+            clause = re.sub(r"^\s*(?:[-*•]\s*)?(?:(?:coursework|class project|personal project|internship)\s*:\s*)?(?:I\s+)?", "", clause, flags=re.I)
+            if item["kind"] == "skill":
+                supported.add("C++")
+                continue
+            if not (USAGE.match(clause) or re.match(r"(?:studied|learned|practiced|completed)\b", clause, re.I)):
+                continue
+            supported.add("C++")
+            if re.search(r"\b(?:Python|Java(?:Script)?|TypeScript|Rust|Golang|Go)\b|\bC(?!\+\+)\b", clause, re.I):
+                continue
+            for topic in topics:
+                if re.search(r"\b(?:" + CPP_TOPICS[topic] + r")\b", clause, re.I):
+                    supported.add(topic)
+        if supported - matched:
+            citations.append(item)
+            matched.update(supported)
+    required = ("C++", *topics)
+    missing = [name for name in required if name not in matched]
+    verdict = "direct" if not missing else "confirm" if matched else "not_found"
+    reason = {"direct":"已确认的 C++ 学习或实践经历覆盖了岗位列出的基础知识。",
+              "confirm":"已找到 C++ 证据，部分基础知识还需核对。",
+              "not_found":"已确认的简历正文中未找到这条 C++ 基础要求的证据。"}[verdict]
+    row = dict(jd_text=quote, priority=priority, verdict=verdict, display_verdict=verdict, rule="cpp_foundation",
+               reason=reason, matched=[name for name in required if name in matched], missing=missing, evidence=citations)
+    if verdict == "confirm":
+        row["confirmation"] = dict(gap="还缺少这些知识点的依据："+"、".join(missing)+"。",
+                                   evidence_to_check="请核对课程、项目或工作经历中学习或使用这些 C++ 知识点的原句。")
+    return row
+
 def development_options(jd, quote, priority, start, end):
     proficiency = PROFICIENCY_REQUIREMENT.fullmatch(quote)
     if not (proficiency or LANGUAGE_REQUIREMENT.fullmatch(quote)):
         return ()
-    if (priority != "required" and jd.strip() != quote or re.search(r"\bor\s*$", jd[:start], re.I)
-            or re.match(r"\s*(?:[-*•]\s*)?(?:or\b|preferred\b|equivalent experience\b)", jd[end:], re.I)):
+    if not _mandatory_clause(jd, quote, priority, start, end):
         return ()
     if proficiency:
         return tuple(LANGUAGE_NAMES[m.lower()] for m in re.findall(LANGUAGE_NAME, proficiency["options"], re.I))
@@ -502,7 +570,8 @@ def compare(jd, resume, company=""):
             continue
         options = development_options(jd,req,priority,start,end)
         example, source_unverified = development_support(req, options, entries) if options else (None, False)
-        item = _item(req, priority, rows, fmt, development_options=options, example=example, source_unverified=source_unverified)
+        item = cpp_foundation_assessment(jd, req, priority, start, end, entries) or _item(
+            req, priority, rows, fmt, development_options=options, example=example, source_unverified=source_unverified)
         if item["rule"] == "manual_requirement" and start in policies:
             item["confirmation"]["experience_policy"] = policies[start]
         item.update(jd_start=start, jd_end=end)

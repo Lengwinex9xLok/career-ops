@@ -407,6 +407,13 @@ def group_listings(jobs, preferences, graduation=None, rejected=None, *, check_m
         elif check_masters and (degree_quote := cs_masters_quote(job)):
             groups["education_review"].append(dict(job, routing_quote=degree_quote))
         else:
+            if entries is not None and "foundation in c++" in jd.lower():
+                gap = next((row for req in resume_evidence.requirements(jd)[1]
+                            if (row := resume_evidence.cpp_foundation_assessment(jd, *req, entries))
+                            and row["missing"]), None)
+                if gap:
+                    groups["language_review"].append(dict(job, routing_quote=gap["jd_text"], missing_topics=gap["missing"]))
+                    continue
             requirements = resume_evidence.development_requirements(jd) if entries is not None else ()
             for quote, options in requirements:
                 example, source_unverified = resume_evidence.development_support(quote, options, entries)

@@ -25,6 +25,75 @@ def docx(lines):
     return base64.b64encode(stream.getvalue()).decode()
 
 class SearchFlow(unittest.TestCase):
+    def test_cpp_foundation_topic_evidence_and_scope(self):
+        ev = rs.resume_evidence
+        quote = "Solid foundation in C++, including memory management and pointers."
+        def compare(jd, text):
+            return ev.compare(jd, dict(confirmed=True, confirmed_text=text))["items"]
+        jd = "Qualifications:\n" + quote
+        for text, missing in (
+            ("Skills: C++, memory management, pointers", ["memory management", "pointers"]),
+            ("Built a C++ parser.\nStudied memory management and pointers in C.", ["memory management", "pointers"]),
+            ("Built a tool in C++ and used pointers in Go.", ["memory management", "pointers"]),
+            ("Studied C++ pointers.\nI have not studied C++ memory management.", ["memory management"]),
+        ):
+            with self.subTest(text=text):
+                item, = compare(jd, text)
+                self.assertEqual(item["verdict"], "confirm")
+                self.assertEqual(item["missing"], missing)
+        item, = compare(jd, "Studied memory management in C++17.\nUsed smart pointers in C++.")
+        self.assertEqual(item["verdict"], "direct")
+        self.assertEqual([e["line_id"] for e in item["evidence"]], [1, 2])
+        for jd in ("Nice to have:\n"+quote, "Your work will include:\n"+quote, "Our tech stack:\n"+quote,
+                   "Qualifications:\n"+quote+"\nor equivalent experience.",
+                   "Qualifications:\nSolid foundation in C++, including memory management or pointers."):
+            with self.subTest(jd=jd):
+                self.assertFalse(any(i["rule"] == "cpp_foundation" for i in compare(jd, "Built Python apps.")))
+                jobs = [dict(title="Engineer", description=jd)]
+                main, _ = rs.group_listings(jobs, {"years":2}, resume=dict(confirmed=True,confirmed_text="Built Python apps."))
+                self.assertEqual(main, jobs)
+
+    def test_cpp_foundation_in_search_and_cached_results(self):
+        quote = ("Solid foundation in C++, including memory management, references and pointers, "
+                 "the standard library, and basic object-oriented and generic programming.")
+        jd = "What You'll Do:\nWrite Python tests.\nWhat We're Looking For:\n" + quote
+        posting = dict(id="41", title="Software Engineer", content=jd, location={"name":"United States"},
+                       absolute_url="https://job-boards.greenhouse.io/fiction/jobs/41")
+        for line, verdict in (
+            ("Built Python APIs.", "not_found"),
+            ("Built a parser in C++.", "confirm"),
+            ("Coursework: Studied C++ memory management, references, pointers, the standard library, "
+             "object-oriented programming and generic programming.", "direct"),
+        ):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as folder, patch.multiple(
+                    career, ROOT=Path(folder), DATA=Path(folder)/"data", OUT=Path(folder)/"out"):
+                row = dict(confirmed=True, confirmed_text="Software engineer\nBuilt Python test tools.\n"+line)
+                career.save(career.DATA/"my_resume.json", row)
+                rs.run(row, key="fixture", direction="software", finder=lambda q,k:[("greenhouse","fiction","41")],
+                       loader=lambda ats,tenant:("Fiction", [posting]))
+                page = demo.listing()
+                self.assertEqual([j["id"] for j in page["jobs"]], ["41"] if verdict=="direct" else [])
+                req, = [i for i in rs.resume_evidence.compare(jd,row)["items"] if i["jd_text"]==quote]
+                self.assertEqual(req["verdict"], verdict)
+                self.assertEqual(jd[req["jd_start"]:req["jd_end"]], quote)
+                if verdict == "direct":
+                    self.assertEqual(req["missing"], [])
+                    self.assertEqual(req["evidence"][0]["line_id"], 3)
+                    continue
+                held, = page["discovery"]["language_review"]
+                self.assertEqual(held["routing_quote"], quote)
+                self.assertIn("memory management", req["missing"])
+                self.assertEqual(held["missing_topics"], req["missing"])
+                old = rs.read_state()
+                old["jobs"], old["language_review"] = [dict(held)], []
+                for field in ("missing_topics","routing_quote"):
+                    old["jobs"][0].pop(field)
+                old["diagnostics"]["qualified"] = 1
+                career.save(career.OUT/"resume_discovery.json",old)
+                cached = demo.listing()
+                self.assertEqual(cached["jobs"], [])
+                self.assertEqual(cached["discovery"]["language_review"][0]["missing_topics"], req["missing"])
+
     def test_proficiency_list_evidence_boundaries(self):
         ev = rs.resume_evidence
         quote = "Proficiency in C, Rust, or Go demonstrated through classes, internships, or personal projects."
